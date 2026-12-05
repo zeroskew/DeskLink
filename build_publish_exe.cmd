@@ -21,7 +21,9 @@ echo %VERSION%| findstr /r "^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9][
 if errorlevel 1 (echo target\release\desklink.exe doesn't report a version ^(got "%VERSION%"^). & exit /b 1)
 set "TAG=v%VERSION%"
 
-gh release view %TAG% >nul 2>nul && (echo Release %TAG% already exists - build again for a new version. & exit /b 1)
+rem Cargo only re-stamps the version when it rebuilds the exe, so an existing release means
+rem nothing changed since it was published: that's up to date, not a failure.
+gh release view %TAG% >nul 2>nul && (echo Release %TAG% is already published - nothing new to publish. & exit /b 0)
 
 rem The release tag is created on the remote's default branch, so local changes aren't in it.
 git status --porcelain | findstr . >nul && echo Warning: uncommitted changes in the working tree.
