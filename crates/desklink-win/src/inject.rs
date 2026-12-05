@@ -30,7 +30,12 @@ pub struct Injector {
     recent: VecDeque<(i32, i32)>,
     /// When we last told Windows someone is using this PC (see `keep_awake`).
     awake: Option<Instant>,
+    /// Whether the program in front held the mouse, and when we checked.
+    holds: Option<(bool, Instant)>,
 }
+
+/// How long a `front_holds_mouse` answer is reused.
+const HOLD_CHECK_EVERY: Duration = Duration::from_millis(50);
 
 /// How many of our recent positions `GetCursorPos` may still be showing.
 const RECENT: usize = 8;
@@ -64,7 +69,16 @@ impl Injector {
         self.keep_awake();
         match ev {
             InputEvent::MouseMove { dx, dy } => {
-                self.move_relative(dx, dy);
+                if self.front_holds_mouse() {
+                    // A program holding the mouse (a game, a 3D editor's
+                    // fly/orbit mode) reads raw relative motion; absolute
+                    // moves give it none (Godot's freelook froze).
+                    self.last_pos = None;
+                    self.recent.clear();
+                    send_mouse(dx, dy, 0, MOUSEEVENTF_MOVE);
+                } else {
+                    self.move_relative(dx, dy);
+                }
             }
             InputEvent::MouseButton { button, down } => self.button(button, down),
             InputEvent::Wheel { dx, dy } => {
@@ -76,6 +90,19 @@ impl Injector {
                 }
             }
             InputEvent::Key { key, down } => self.key(key, down),
+        }
+    }
+
+    /// Does the program in front hold the mouse? Checked at most every
+    /// `HOLD_CHECK_EVERY`, as moves come in hundreds a second.
+    fn front_holds_mouse(&mut self) -> bool {
+        match self.holds {
+            Some((v, t)) if t.elapsed() < HOLD_CHECK_EVERY => v,
+            _ => {
+                let v = crate::fullscreen::front().is_some_and(|f| f.holds_mouse());
+                self.holds = Some((v, Instant::now()));
+                v
+            }
         }
     }
 
