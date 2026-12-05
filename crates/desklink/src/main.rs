@@ -351,7 +351,7 @@ impl Io for WinIo<'_> {
         }
     }
     fn game_holds_mouse(&mut self) -> bool {
-        desklink_win::fullscreen::screen().is_some()
+        self.injector.front_holds_mouse()
     }
     fn left_button_held(&mut self) -> bool {
         // Windows' view (also injected presses, when controlled), or the

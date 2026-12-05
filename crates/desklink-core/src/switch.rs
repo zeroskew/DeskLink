@@ -732,6 +732,13 @@ impl Core {
     }
 
     fn client_move(&mut self, io: &mut impl Io, c: Controller, dx: i32, dy: i32, now: Instant) {
+        // A program holding the mouse (a game, a 3D editor's fly mode) reads
+        // raw relative motion and keeps the cursor itself: pass the move on
+        // as is. Positioning it absolutely gives that program no motion.
+        if io.game_holds_mouse() {
+            io.inject(InputEvent::MouseMove { dx, dy });
+            return;
+        }
         let from = io.cursor_pos();
         let to = (from.0 + dx, from.1 + dy);
         io.inject_move(self.screens.clamp(to));
@@ -1393,6 +1400,27 @@ mod tests {
         c.on_message(&mut io, 0, Message::Enter { session: 1, x: 3838, y: 1080 }, t);
         c.on_message(&mut io, 0, Message::DragStart { session: 9, files: one_file() }, t);
         assert!(io.drags.is_empty());
+    }
+
+    #[test]
+    fn moves_pass_through_relative_while_a_program_holds_the_mouse() {
+        let t = Instant::now();
+        let (mut d, mut dio) = (director(), FakeIo::default());
+        let (mut c, mut cio) = (client(), FakeIo { cursor: (100, 100), ..Default::default() });
+        d.on_local(&mut dio, Local::CursorMoved((0, 1080)), t);
+        let (_, enter) = dio.sent.last().cloned().unwrap();
+        c.on_message(&mut cio, 0, enter, t);
+        let s = session_of(&dio);
+        let at = cio.cursor;
+
+        // A game or a 3D editor's fly mode holds the mouse: the move goes on
+        // as a relative one (it reads raw motion), not as a new position.
+        cio.fullscreen = true;
+        let sent = cio.sent.len();
+        c.on_message(&mut cio, 0, Message::Input { session: s, event: InputEvent::MouseMove { dx: -500, dy: 7 } }, t);
+        assert_eq!(cio.injected.last(), Some(&InputEvent::MouseMove { dx: -500, dy: 7 }));
+        assert_eq!(cio.cursor, at, "not positioned absolutely");
+        assert_eq!(cio.sent.len(), sent, "no leave request, even past an edge");
     }
 
     #[test]

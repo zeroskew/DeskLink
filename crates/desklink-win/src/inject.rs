@@ -95,7 +95,7 @@ impl Injector {
 
     /// Does the program in front hold the mouse? Checked at most every
     /// `HOLD_CHECK_EVERY`, as moves come in hundreds a second.
-    fn front_holds_mouse(&mut self) -> bool {
+    pub fn front_holds_mouse(&mut self) -> bool {
         match self.holds {
             Some((v, t)) if t.elapsed() < HOLD_CHECK_EVERY => v,
             _ => {
