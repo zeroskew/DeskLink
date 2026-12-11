@@ -1,8 +1,12 @@
 //! Games that hold the mouse (Unreal's Game mode, shooters): the cursor
 //! stays in them. A program holds the mouse when it hides the pointer and
-//! either captures the mouse (`SetCapture`) or locks the pointer inside its
-//! window (`ClipCursor`). In menus (UI mode) it shows the pointer again and
-//! the cursor moves freely, full screen or not.
+//! either captures the mouse (`SetCapture`), locks the pointer inside its
+//! window (`ClipCursor`) or covers its whole screen. In menus (UI mode) it
+//! shows the pointer again and the cursor moves freely, full screen or not.
+//!
+//! Covering the screen counts on its own because a full-screen game on a
+//! one-screen PC that clips the pointer to its window clips it to the whole
+//! desktop, which looks just like no clip (UZDoom: hidden, not captured).
 
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -37,7 +41,13 @@ pub struct Front {
 impl Front {
     /// Holding the mouse, as a game does while you play.
     pub fn holds_mouse(&self) -> bool {
-        !is_shell(&self.class) && self.pointer_hidden && (self.captured || self.locked)
+        !is_shell(&self.class) && self.pointer_hidden && (self.captured || self.locked || self.covers_monitor())
+    }
+
+    /// Full screen: the window covers its whole monitor.
+    pub fn covers_monitor(&self) -> bool {
+        let (w, m) = (self.window, self.monitor);
+        w.0 <= m.0 && w.1 <= m.1 && w.2 >= m.2 && w.3 >= m.3
     }
 
     /// Where the cursor is kept meanwhile: the window's part of its screen.
@@ -172,4 +182,29 @@ fn same(a: &RECT, b: &RECT) -> bool {
 }
 fn inside(a: &RECT, b: &RECT) -> bool {
     a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn front(class: &str, window: Rect, pointer_hidden: bool) -> Front {
+        let monitor = (0, 0, 3840, 2160);
+        Front { class: class.into(), window, monitor, pointer_hidden, captured: false, locked: false, clip: monitor }
+    }
+
+    #[test]
+    fn a_full_screen_game_hiding_the_pointer_holds_the_mouse() {
+        // UZDoom on a one-screen PC (dl-probe): hidden, not captured, its
+        // clip the whole desktop.
+        assert!(front("MainWindow", (0, 0, 3840, 2160), true).holds_mouse());
+    }
+
+    #[test]
+    fn showing_the_pointer_or_not_covering_the_screen_doesnt() {
+        assert!(!front("MainWindow", (0, 0, 3840, 2160), false).holds_mouse(), "a menu");
+        // A maximised window stops at the taskbar.
+        assert!(!front("TTOTAL_CMD", (-12, -12, 3852, 2088), true).holds_mouse());
+        assert!(!front("Progman", (0, 0, 3840, 2160), true).holds_mouse(), "the desktop");
+    }
 }
