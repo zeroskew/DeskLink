@@ -80,6 +80,8 @@ impl Injector {
                     self.move_relative(dx, dy);
                 }
             }
+            // Raw counts, for a program holding the mouse (the core decides).
+            InputEvent::MouseRaw { dx, dy } => send_mouse(dx, dy, 0, MOUSEEVENTF_MOVE),
             InputEvent::MouseButton { button, down } => self.button(button, down),
             InputEvent::Wheel { dx, dy } => {
                 if dy != 0 {

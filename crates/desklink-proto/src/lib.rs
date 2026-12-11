@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 /// so minor additions should not require a bump.
 pub const PROTOCOL_VERSION: u16 = 3;
 
+/// `Hello::caps` bit: the peer understands `InputEvent::MouseRaw`.
+pub const CAP_RAW_MOUSE: u32 = 1;
+
+/// Every capability this build has.
+pub const CAPS: u32 = CAP_RAW_MOUSE;
+
 /// USB HID usage ID on the Keyboard/Keypad page (0x07).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key(pub u16);
@@ -31,6 +37,11 @@ pub enum InputEvent {
     /// Wheel delta, 120 per notch (Windows convention); dx is horizontal tilt.
     Wheel { dx: i32, dy: i32 },
     Key { key: Key, down: bool },
+    /// The mouse's own motion counts, before the sender's pointer speed and
+    /// acceleration (what a game reading raw input sees). Sent alongside
+    /// `MouseMove`, only to peers with `CAP_RAW_MOUSE`; appended last so the
+    /// other variants keep their encoding.
+    MouseRaw { dx: i32, dy: i32 },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -222,6 +233,7 @@ mod tests {
                 session: 7,
                 event: InputEvent::Key { key: Key(0x04), down: true },
             },
+            Message::Input { session: 7, event: InputEvent::MouseRaw { dx: 40, dy: -2 } },
             Message::Enter { session: 1, x: -1919, y: 540 },
             Message::Goodbye { reason: GoodbyeReason::Shutdown },
         ];

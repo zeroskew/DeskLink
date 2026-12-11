@@ -118,6 +118,8 @@ struct Live {
     conn: Connection,
     tx: mpsc::UnboundedSender<Message>,
     initiated_by_me: bool,
+    /// The peer's `Hello::caps`.
+    caps: u32,
 }
 
 struct Inner {
@@ -207,9 +209,16 @@ impl Net {
 
     /// Queue a message for `peer`. Never blocks; dropped if not connected.
     pub fn send(&self, peer: PeerId, msg: Message) {
-        if let Some(Some(live)) = self.inner.slots.get(peer).map(|s| s.lock().unwrap().as_ref().map(|l| l.tx.clone())) {
-            let _ = live.send(msg);
+        let Some(Some((tx, caps))) =
+            self.inner.slots.get(peer).map(|s| s.lock().unwrap().as_ref().map(|l| (l.tx.clone(), l.caps)))
+        else {
+            return;
+        };
+        // A peer without raw mouse support couldn't even decode it.
+        if !understands(caps, &msg) {
+            return;
         }
+        let _ = tx.send(msg);
     }
 
 
@@ -333,11 +342,21 @@ async fn read_frame(r: &mut RecvStream) -> Result<Message, String> {
 fn hello(inner: &Inner) -> Message {
     Message::Hello {
         version: PROTOCOL_VERSION,
-        caps: 0,
+        caps: desklink_proto::CAPS,
         name: inner.cfg.name.clone(),
         monitors: inner.monitors.lock().unwrap().clone(),
         os: Os::current(),
         role: inner.cfg.role,
+    }
+}
+
+/// Can a peer with `caps` decode `msg`?
+fn understands(caps: u32, msg: &Message) -> bool {
+    match msg {
+        Message::Input { event: desklink_proto::InputEvent::MouseRaw { .. }, .. } => {
+            caps & desklink_proto::CAP_RAW_MOUSE != 0
+        }
+        _ => true,
     }
 }
 
@@ -405,7 +424,7 @@ async fn accept_loop(inner: Arc<Inner>, endpoint: Endpoint) {
             let Ok(Ok(msg)) = tokio::time::timeout(HELLO_TIMEOUT, read_frame(&mut recv)).await else {
                 return conn.close(VarInt::from_u32(CLOSE_NORMAL), b"no hello");
             };
-            let Message::Hello { version, name, monitors, os, role, .. } = msg else {
+            let Message::Hello { version, caps, name, monitors, os, role } = msg else {
                 return reject(&inner, &conn, "expected hello".into());
             };
             if version != PROTOCOL_VERSION {
@@ -431,7 +450,7 @@ async fn accept_loop(inner: Arc<Inner>, endpoint: Endpoint) {
             if write_frame(&mut send, &hello(&inner)).await.is_err() {
                 return;
             }
-            adopt(inner, peer, conn, send, recv, false, monitors, os, fp);
+            adopt(inner, peer, conn, send, recv, false, monitors, os, caps, fp);
         });
     }
 }
@@ -530,7 +549,7 @@ async fn dial_addr(inner: &Arc<Inner>, endpoint: &Endpoint, peer: PeerId, addr: 
         }
         Err(_) => return Err("hello timeout".into()),
     };
-    let Message::Hello { version, monitors, os, role, .. } = msg else {
+    let Message::Hello { version, caps, monitors, os, role, .. } = msg else {
         return Err("expected hello".into());
     };
     if version != PROTOCOL_VERSION {
@@ -545,7 +564,7 @@ async fn dial_addr(inner: &Arc<Inner>, endpoint: &Endpoint, peer: PeerId, addr: 
     if !inner.cfg.role.connects_to(role) {
         return Err(refuse_role(inner, &conn, name, role));
     }
-    adopt(inner.clone(), peer, conn, send, recv, true, monitors, os, fp);
+    adopt(inner.clone(), peer, conn, send, recv, true, monitors, os, caps, fp);
     Ok(())
 }
 
@@ -561,6 +580,7 @@ fn adopt(
     initiated_by_me: bool,
     monitors: Vec<Monitor>,
     os: Os,
+    caps: u32,
     peer_fp: String,
 ) {
     if inner.closing.load(Acquire) || inner.paused.load(Acquire) {
@@ -582,7 +602,7 @@ fn adopt(
             }
         }
         // Emit under the lock: see `reader`.
-        match slot.replace(Live { id, conn: conn.clone(), tx, initiated_by_me }) {
+        match slot.replace(Live { id, conn: conn.clone(), tx, initiated_by_me, caps }) {
             Some(old) => {
                 log::debug!("replaced duplicate connection to '{}'", inner.cfg.peers[peer].name);
                 old.conn.close(VarInt::from_u32(CLOSE_REPLACED), b"replaced");

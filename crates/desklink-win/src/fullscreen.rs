@@ -30,6 +30,8 @@ pub struct Front {
     pub captured: bool,
     /// It locked the pointer inside its window.
     pub locked: bool,
+    /// Where the pointer may go now (the whole desktop when unlocked).
+    pub clip: Rect,
 }
 
 impl Front {
@@ -89,7 +91,7 @@ pub fn front() -> Option<Front> {
             clip == (x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN))
         };
         let locked = inside && !whole && *OURS.lock().unwrap() != Some(clip);
-        Some(Front { class: class_name(hwnd), window, monitor: rect(info.rcMonitor), pointer_hidden, captured, locked })
+        Some(Front { class: class_name(hwnd), window, monitor: rect(info.rcMonitor), pointer_hidden, captured, locked, clip })
     }
 }
 

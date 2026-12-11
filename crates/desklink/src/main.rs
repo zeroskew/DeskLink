@@ -675,23 +675,32 @@ fn run(
                     // An event read while merging moves, handled next.
                     let mut next = None;
                     match ev {
-                        Ok(CaptureEvent::Input(InputEvent::MouseMove { dx, dy })) => {
+                        Ok(CaptureEvent::Input(first @ (InputEvent::MouseMove { .. } | InputEvent::MouseRaw { .. }))) => {
                             // Moves that queued up meanwhile (a busy PC): send
                             // them as one, instead of replaying a backlog.
-                            let (mut dx, mut dy) = (dx, dy);
+                            // Cursor motion and raw counts are summed apart.
+                            let (mut cursor, mut raw) = ((0, 0), (0, 0));
+                            let mut add = |e: InputEvent| match e {
+                                InputEvent::MouseMove { dx, dy } => cursor = (cursor.0 + dx, cursor.1 + dy),
+                                InputEvent::MouseRaw { dx, dy } => raw = (raw.0 + dx, raw.1 + dy),
+                                _ => unreachable!(),
+                            };
+                            add(first);
                             while let Ok(e) = capture.events().try_recv() {
                                 match e {
-                                    CaptureEvent::Input(InputEvent::MouseMove { dx: x, dy: y }) => {
-                                        dx += x;
-                                        dy += y;
-                                    }
+                                    CaptureEvent::Input(e @ (InputEvent::MouseMove { .. } | InputEvent::MouseRaw { .. })) => add(e),
                                     other => {
                                         next = Some(Ok(other));
                                         break;
                                     }
                                 }
                             }
-                            core.on_local(&mut io, Local::Input(InputEvent::MouseMove { dx, dy }), now);
+                            if raw != (0, 0) {
+                                core.on_local(&mut io, Local::Input(InputEvent::MouseRaw { dx: raw.0, dy: raw.1 }), now);
+                            }
+                            if cursor != (0, 0) {
+                                core.on_local(&mut io, Local::Input(InputEvent::MouseMove { dx: cursor.0, dy: cursor.1 }), now);
+                            }
                         }
                         Ok(CaptureEvent::CursorMoved { x, y }) => core.on_local(&mut io, Local::CursorMoved((x, y)), now),
                         Ok(CaptureEvent::Input(ev)) => core.on_local(&mut io, Local::Input(ev), now),

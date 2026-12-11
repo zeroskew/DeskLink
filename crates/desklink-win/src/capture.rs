@@ -32,8 +32,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
 };
 use windows_sys::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_HEADER, RIDEV_INPUTSINK,
-    RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
+    GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_HEADER,
+    RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -82,8 +82,8 @@ pub struct Stats {
 }
 
 /// Pending events at which a grab is considered abandoned by the consumer
-/// (several seconds of 1 kHz mouse input).
-const STALL_LIMIT: usize = 4000;
+/// (several seconds of 1 kHz mouse input, counting its raw motion too).
+const STALL_LIMIT: usize = 8000;
 pub const DEFAULT_DRIFT_MIN_PX: u32 = 16;
 pub const DEFAULT_DRIFT_WINDOW_MS: u32 = 500;
 const WATCHDOG_TICK_MS: u32 = 1000;
@@ -885,6 +885,8 @@ thread_local! {
 }
 
 fn watchdog_main(shared: Arc<Shared>, hook_tid: u32) -> Result<Box<dyn FnOnce()>, String> {
+    // It also reports raw mouse motion while grabbed: as prompt as the hooks.
+    crate::raise_thread_priority(true);
     let class: Vec<u16> = "DeskLinkWatchdog\0".encode_utf16().collect();
     let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
     let wc = WNDCLASSW {
@@ -977,10 +979,44 @@ impl WatchCtx {
             return;
         }
         match header.dwType {
-            RIM_TYPEMOUSE => self.shared.raw_mouse.fetch_add(1, Relaxed),
-            RIM_TYPEKEYBOARD => self.shared.raw_keyboard.fetch_add(1, Relaxed),
-            _ => 0,
+            RIM_TYPEMOUSE => {
+                self.shared.raw_mouse.fetch_add(1, Relaxed);
+                if self.shared.grabbed.load(Acquire) {
+                    self.raw_motion(lparam);
+                }
+            }
+            RIM_TYPEKEYBOARD => {
+                self.shared.raw_keyboard.fetch_add(1, Relaxed);
+            }
+            _ => {}
+        }
+    }
+
+    /// While grabbed, forward the mouse's own counts: the hook only sees the
+    /// cursor's motion, after this PC's pointer speed and acceleration, which
+    /// a game on the other PC would feel as far too fast. Raw input still
+    /// arrives while the hook swallows the move.
+    fn raw_motion(&self, lparam: LPARAM) {
+        let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+        let mut size = size_of::<RAWINPUT>() as u32;
+        let r = unsafe {
+            GetRawInputData(
+                lparam as HRAWINPUT,
+                RID_INPUT,
+                &mut raw as *mut _ as *mut _,
+                &mut size,
+                size_of::<RAWINPUTHEADER>() as u32,
+            )
         };
+        if r == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE {
+            return;
+        }
+        let m = unsafe { raw.data.mouse };
+        // Tablets and remote sessions report positions, not motion.
+        if m.usFlags & MOUSE_MOVE_ABSOLUTE != 0 || (m.lLastX == 0 && m.lLastY == 0) {
+            return;
+        }
+        let _ = self.shared.tx.try_send(CaptureEvent::Input(InputEvent::MouseRaw { dx: m.lLastX, dy: m.lLastY }));
     }
 }
 

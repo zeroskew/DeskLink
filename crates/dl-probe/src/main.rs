@@ -10,7 +10,7 @@
 //!   dl-probe clipboard-selftest   write sample clipboard data, read it back (overwrites clipboard!)
 //!   dl-probe files-selftest       copy the files on the clipboard over a localhost link into a temp folder
 //!   dl-probe folders              which folder the paste-files hotkey would use (TC, Explorer)
-//!   dl-probe fullscreen [secs]    every second: the window in front, and whether it holds the mouse (a game)
+//!   dl-probe fullscreen [secs]    every 50 ms, printed on change: the window in front, and whether it holds the mouse (a game)
 //!   dl-probe desktop [secs]       every second: whether input goes to another desktop (lock screen, secure screensaver, UAC)
 //!   dl-probe desktop-close [secs] the same, and closes a running screensaver (as DeskLink does)
 //!   dl-probe paste-selftest [virtual]  offer the clipboard's files over localhost (download or virtual mode)
@@ -469,22 +469,29 @@ fn paste_selftest() {
 /// Switch to a game within the time given: what DeskLink sees in front.
 fn fullscreen(for_: Duration) {
     use desklink_win::fullscreen;
-    let end = Instant::now() + for_;
-    while Instant::now() < end {
-        match fullscreen::front() {
-            Some(f) => println!(
-                "{} {:?}: window {:?} monitor {:?} pointer hidden {} captured {} locked {}",
+    let start = Instant::now();
+    let mut last = String::new();
+    while start.elapsed() < for_ {
+        let now = match fullscreen::front() {
+            Some(f) => format!(
+                "{} {:?}: window {:?} monitor {:?} pointer hidden {} captured {} locked {} clip {:?}",
                 if f.holds_mouse() { "HOLDS MOUSE" } else { "free       " },
                 f.class,
                 f.window,
                 f.monitor,
                 f.pointer_hidden,
                 f.captured,
-                f.locked
+                f.locked,
+                f.clip
             ),
-            None => println!("nothing in front"),
+            None => "nothing in front".into(),
+        };
+        // Only changes, so a short drop-out in a long run stands out.
+        if now != last {
+            println!("{:>8.2}s {now}", start.elapsed().as_secs_f64());
+            last = now;
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

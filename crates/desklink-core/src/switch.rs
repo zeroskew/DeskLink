@@ -139,6 +139,8 @@ struct Controller {
     peer: PeerId,
     session: u32,
     leave_sent: Option<Instant>,
+    /// It sends the mouse's raw counts (`MouseRaw`) along with the cursor's.
+    raw: bool,
 }
 
 /// Where the cursor goes when it leaves a PC's screens.
@@ -380,7 +382,7 @@ impl Core {
                     io.release_injected();
                 }
                 self.released_by = None;
-                self.controller = Some(Controller { peer, session, leave_sent: None });
+                self.controller = Some(Controller { peer, session, leave_sent: None, raw: false });
                 io.inject_move(self.screens.clamp((x, y)));
                 io.show_cursor();
                 io.watch_local_activity(Watch::Takeover);
@@ -403,6 +405,16 @@ impl Core {
                 };
                 match event {
                     InputEvent::MouseMove { dx, dy } => self.client_move(io, c, dx, dy, now),
+                    InputEvent::MouseRaw { dx, dy } => {
+                        if let Some(c) = &mut self.controller {
+                            c.raw = true;
+                        }
+                        // What a program holding the mouse should get: the
+                        // mouse's own motion, as our local mouse gives it.
+                        if io.game_holds_mouse() {
+                            io.inject(InputEvent::MouseMove { dx, dy });
+                        }
+                    }
                     other => io.inject(other),
                 }
             }
@@ -733,10 +745,15 @@ impl Core {
 
     fn client_move(&mut self, io: &mut impl Io, c: Controller, dx: i32, dy: i32, now: Instant) {
         // A program holding the mouse (a game, a 3D editor's fly mode) reads
-        // raw relative motion and keeps the cursor itself: pass the move on
-        // as is. Positioning it absolutely gives that program no motion.
+        // raw relative motion and keeps the cursor itself: it gets the raw
+        // counts (`MouseRaw`) instead; from a director that doesn't send
+        // them, this move, as is (it carries the director's pointer speed
+        // and acceleration: too fast). Positioning it absolutely gives that
+        // program no motion.
         if io.game_holds_mouse() {
-            io.inject(InputEvent::MouseMove { dx, dy });
+            if !c.raw {
+                io.inject(InputEvent::MouseMove { dx, dy });
+            }
             return;
         }
         let from = io.cursor_pos();
@@ -1421,6 +1438,34 @@ mod tests {
         assert_eq!(cio.injected.last(), Some(&InputEvent::MouseMove { dx: -500, dy: 7 }));
         assert_eq!(cio.cursor, at, "not positioned absolutely");
         assert_eq!(cio.sent.len(), sent, "no leave request, even past an edge");
+    }
+
+    #[test]
+    fn a_program_holding_the_mouse_gets_raw_counts_when_the_director_sends_them() {
+        let t = Instant::now();
+        let (mut d, mut dio) = (director(), FakeIo::default());
+        let (mut c, mut cio) = (client(), FakeIo { cursor: (100, 100), ..Default::default() });
+        d.on_local(&mut dio, Local::CursorMoved((0, 1080)), t);
+        let (_, enter) = dio.sent.last().cloned().unwrap();
+        c.on_message(&mut cio, 0, enter, t);
+        let s = session_of(&dio);
+        let input = |event| Message::Input { session: s, event };
+
+        // On the desktop: raw counts move nothing, the cursor's motion does.
+        c.on_message(&mut cio, 0, input(InputEvent::MouseRaw { dx: 4, dy: 0 }), t);
+        assert!(!cio.injected.contains(&InputEvent::MouseMove { dx: 4, dy: 0 }));
+        let at = cio.cursor;
+        c.on_message(&mut cio, 0, input(InputEvent::MouseMove { dx: -10, dy: 0 }), t);
+        assert_eq!(cio.cursor, (at.0 - 10, at.1));
+
+        // In a game: the raw counts, and not the accelerated cursor motion.
+        cio.fullscreen = true;
+        let at = cio.cursor;
+        let before = cio.injected.len();
+        c.on_message(&mut cio, 0, input(InputEvent::MouseRaw { dx: 4, dy: -1 }), t);
+        c.on_message(&mut cio, 0, input(InputEvent::MouseMove { dx: 13, dy: -3 }), t);
+        assert_eq!(cio.injected[before..], [InputEvent::MouseMove { dx: 4, dy: -1 }]);
+        assert_eq!(cio.cursor, at);
     }
 
     #[test]
