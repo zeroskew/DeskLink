@@ -101,7 +101,11 @@ impl Injector {
         match self.holds {
             Some((v, t)) if t.elapsed() < HOLD_CHECK_EVERY => v,
             _ => {
-                let v = crate::fullscreen::front().is_some_and(|f| f.holds_mouse());
+                let front = crate::fullscreen::front();
+                let v = front.as_ref().is_some_and(|f| f.holds_mouse());
+                if self.holds.is_none_or(|(was, _)| was != v) {
+                    log::info!("program in front {} the mouse: {front:?}", if v { "holds" } else { "doesn't hold" });
+                }
                 self.holds = Some((v, Instant::now()));
                 v
             }

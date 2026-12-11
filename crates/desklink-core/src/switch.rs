@@ -406,8 +406,11 @@ impl Core {
                 match event {
                     InputEvent::MouseMove { dx, dy } => self.client_move(io, c, dx, dy, now),
                     InputEvent::MouseRaw { dx, dy } => {
-                        if let Some(c) = &mut self.controller {
+                        if let Some(c) = &mut self.controller
+                            && !c.raw
+                        {
                             c.raw = true;
+                            log::info!("{} sends raw mouse counts (session {session})", self.peers[peer].name);
                         }
                         // What a program holding the mouse should get: the
                         // mouse's own motion, as our local mouse gives it.
