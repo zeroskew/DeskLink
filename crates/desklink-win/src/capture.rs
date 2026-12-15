@@ -366,7 +366,7 @@ fn message_loop() {
                 WM_APP_REPARK => HOOK.with_borrow(|c| {
                     // On the hook thread, so it is ordered with the deltas.
                     if let Some(c) = c
-                        && c.grabbed
+                        && c.routes.grabbed
                     {
                         let (x, y) = (c.shared.anchor_x.load(Relaxed), c.shared.anchor_y.load(Relaxed));
                         unsafe { SetCursorPos(x, y) };
@@ -412,10 +412,10 @@ enum Route {
     Drop,
 }
 
-struct HookCtx {
-    shared: Arc<Shared>,
-    mouse_hook: HHOOK,
-    keyboard_hook: HHOOK,
+/// Who gets each key and button: local apps, the peer, or nobody. A release
+/// always goes where its press went.
+#[derive(Default)]
+struct Routes {
     grabbed: bool,
     /// Physically held right now (keys and buttons), regardless of routing.
     physical: HashSet<Control>,
@@ -427,6 +427,13 @@ struct HookCtx {
     /// Ups to swallow without forwarding (remote presses after ungrab,
     /// swallowed hotkey triggers).
     drop_ups: HashSet<Control>,
+}
+
+struct HookCtx {
+    shared: Arc<Shared>,
+    mouse_hook: HHOOK,
+    keyboard_hook: HHOOK,
+    routes: Routes,
     last_restore: Option<Instant>,
     drift: DriftFilter,
 }
@@ -450,11 +457,7 @@ fn hook_thread_main(shared: Arc<Shared>) -> Result<Box<dyn FnOnce()>, String> {
         shared,
         mouse_hook,
         keyboard_hook,
-        grabbed: false,
-        physical: HashSet::new(),
-        pass_ups: HashSet::new(),
-        remote_down: HashSet::new(),
-        drop_ups: HashSet::new(),
+        routes: Routes::default(),
         last_restore: None,
         drift: DriftFilter::default(),
     }));
@@ -477,6 +480,68 @@ fn install(
         Err(format!("SetWindowsHookExW({id}) failed: {}", std::io::Error::last_os_error()))
     } else {
         Ok(h)
+    }
+}
+
+impl Routes {
+    /// `carry`: held mouse buttons change sides too (a drag crossing over).
+    fn set_grabbed(&mut self, on: bool, carry: bool) {
+        self.grabbed = on;
+        if on {
+            // Keys whose press local apps never saw stay swallowed.
+            self.drop_ups.retain(|c| matches!(c, Control::Key(_)) && self.physical.contains(c));
+            self.pass_ups = self.physical.difference(&self.drop_ups).copied().collect();
+            self.remote_down.clear();
+            // A drag carried to the peer: held buttons belong to it now, so
+            // their release is forwarded instead of going to local apps.
+            if carry {
+                let held: Vec<Control> = self.pass_ups.iter().copied().filter(|c| matches!(c, Control::Button(_))).collect();
+                for c in held {
+                    self.pass_ups.remove(&c);
+                    self.remote_down.insert(c);
+                }
+            }
+        } else {
+            // Carried buttons: their release falls through to local apps.
+            self.drop_ups.extend(self.remote_down.drain().filter(|c| !(carry && matches!(c, Control::Button(_)))));
+            self.pass_ups.clear();
+        }
+    }
+
+    fn route(&mut self, c: Control, down: bool) -> Route {
+        if down {
+            let repeat = !self.physical.insert(c);
+            if self.drop_ups.contains(&c) {
+                if repeat && matches!(c, Control::Key(_)) {
+                    // Auto-repeat of a key whose release will be swallowed
+                    // (held since the grab ended, or a hotkey). Letting it
+                    // through would leave the key stuck down here.
+                    return Route::Drop;
+                }
+                // A new press: the release we were waiting for was missed.
+                self.drop_ups.remove(&c);
+            }
+            if !self.grabbed {
+                return Route::Local;
+            }
+            if repeat && self.pass_ups.contains(&c) {
+                // Auto-repeat of a key held since before the grab.
+                return Route::Local;
+            }
+            self.remote_down.insert(c);
+            Route::Remote
+        } else {
+            self.physical.remove(&c);
+            if self.drop_ups.remove(&c) {
+                Route::Drop
+            } else if !self.grabbed || self.pass_ups.remove(&c) {
+                Route::Local
+            } else if self.remote_down.remove(&c) {
+                Route::Remote
+            } else {
+                Route::Drop
+            }
+        }
     }
 }
 
@@ -518,34 +583,17 @@ impl HookCtx {
     /// Applies a grab state change requested from another thread.
     fn sync_grab(&mut self) {
         let want = self.shared.grabbed.load(Acquire);
-        if want != self.grabbed {
+        if want != self.routes.grabbed {
             self.set_grabbed(want);
         }
     }
 
     fn set_grabbed(&mut self, on: bool) {
-        self.grabbed = on;
         self.shared.grabbed.store(on, Release);
+        self.routes.set_grabbed(on, self.shared.carry_buttons.load(Relaxed));
         if on {
-            self.pass_ups = self.physical.clone();
-            self.remote_down.clear();
-            self.drop_ups.clear();
-            // A drag carried to the peer: held buttons belong to it now, so
-            // their release is forwarded instead of going to local apps.
-            if self.shared.carry_buttons.load(Relaxed) {
-                let held: Vec<Control> = self.pass_ups.iter().copied().filter(|c| matches!(c, Control::Button(_))).collect();
-                for c in held {
-                    self.pass_ups.remove(&c);
-                    self.remote_down.insert(c);
-                }
-            }
             let (x, y) = (self.shared.anchor_x.load(Relaxed), self.shared.anchor_y.load(Relaxed));
             unsafe { SetCursorPos(x, y) };
-        } else {
-            let carry = self.shared.carry_buttons.load(Relaxed);
-            // Carried buttons: their release falls through to local apps.
-            self.drop_ups.extend(self.remote_down.drain().filter(|c| !(carry && matches!(c, Control::Button(_)))));
-            self.pass_ups.clear();
         }
     }
 
@@ -553,34 +601,13 @@ impl HookCtx {
         if c == Control::Button(MouseButton::Left) {
             self.shared.left_physical.store(down, Relaxed);
         }
-        if down {
-            let repeat = !self.physical.insert(c);
-            if !self.grabbed {
-                return Route::Local;
-            }
-            if repeat && self.pass_ups.contains(&c) {
-                // Auto-repeat of a key held since before the grab.
-                return Route::Local;
-            }
-            self.remote_down.insert(c);
-            Route::Remote
-        } else {
-            self.physical.remove(&c);
-            if self.drop_ups.remove(&c) {
-                Route::Drop
-            } else if !self.grabbed || self.pass_ups.remove(&c) {
-                Route::Local
-            } else if self.remote_down.remove(&c) {
-                Route::Remote
-            } else {
-                Route::Drop
-            }
-        }
+        self.routes.route(c, down)
     }
 
     /// Returns true if `key` (just pressed, not a repeat) completes a hotkey.
     fn match_hotkey(&mut self, key: Key) -> bool {
         let held_mods: HashSet<Key> = self
+            .routes
             .physical
             .iter()
             .filter_map(|c| match c {
@@ -607,7 +634,7 @@ impl HookCtx {
             inject_mask_key();
         }
         self.emit(CaptureEvent::Hotkey(id));
-        if release && self.grabbed {
+        if release && self.routes.grabbed {
             self.set_grabbed(false);
             self.emit(CaptureEvent::GrabReleased(ReleaseReason::Hotkey(id)));
         }
@@ -615,7 +642,7 @@ impl HookCtx {
     }
 
     fn check_consumer(&mut self) {
-        if self.grabbed && self.shared.tx.len() > STALL_LIMIT {
+        if self.routes.grabbed && self.shared.tx.len() > STALL_LIMIT {
             log::error!("capture consumer stalled; releasing grab");
             self.set_grabbed(false);
             self.emit(CaptureEvent::GrabReleased(ReleaseReason::ConsumerStalled));
@@ -633,7 +660,7 @@ impl HookCtx {
             Activity::Button => &s.watch_buttons,
             Activity::Key => &s.watch_keyboard,
         };
-        if !self.grabbed && w.load(Relaxed) && w.swap(false, Relaxed) {
+        if !self.routes.grabbed && w.load(Relaxed) && w.swap(false, Relaxed) {
             s.watch_mouse.store(false, Relaxed);
             s.watch_buttons.store(false, Relaxed);
             s.watch_keyboard.store(false, Relaxed);
@@ -664,16 +691,16 @@ impl HookCtx {
         let Some(key) = keymap::from_hook(kb.vkCode, kb.scanCode, extended) else {
             // Unknown key: forward nothing, but don't let it leak locally
             // while grabbed.
-            if down && self.grabbed {
+            if down && self.routes.grabbed {
                 log::info!("unknown key not forwarded: vk {:#x} scan {:#x} extended {extended}", kb.vkCode, kb.scanCode);
             }
-            return self.grabbed;
+            return self.routes.grabbed;
         };
         let c = Control::Key(key);
 
-        if down && !self.physical.contains(&c) && self.match_hotkey(key) {
-            self.physical.insert(c);
-            self.drop_ups.insert(c);
+        if down && !self.routes.physical.contains(&c) && self.match_hotkey(key) {
+            self.routes.physical.insert(c);
+            self.routes.drop_ups.insert(c);
             return true;
         }
 
@@ -690,12 +717,12 @@ impl HookCtx {
     fn on_mouse(&mut self, ms: &MSLLHOOKSTRUCT, msg: u32) -> bool {
         self.shared.hook_mouse.fetch_add(1, Relaxed);
         self.maybe_stall();
-        let was_grabbed = self.grabbed;
+        let was_grabbed = self.routes.grabbed;
         self.sync_grab();
         self.check_consumer();
         if msg == WM_MOUSEMOVE {
             // Movement must clear the micro-drift filter to count as activity.
-            if self.watching_mouse() && !self.grabbed {
+            if self.watching_mouse() && !self.routes.grabbed {
                 let s = &self.shared;
                 let (px, win) = (s.drift_min_px.load(Relaxed), s.drift_window_ms.load(Relaxed));
                 if self.drift.feed((ms.pt.x, ms.pt.y), ms.time, px, win) {
@@ -719,7 +746,7 @@ impl HookCtx {
 
         let (b, down) = match msg {
             WM_MOUSEMOVE => {
-                if !self.grabbed {
+                if !self.routes.grabbed {
                     self.emit(CaptureEvent::CursorMoved { x: ms.pt.x, y: ms.pt.y });
                     return false;
                 }
@@ -740,7 +767,7 @@ impl HookCtx {
                 return true;
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-                if !self.grabbed {
+                if !self.routes.grabbed {
                     return false;
                 }
                 let delta = (ms.mouseData >> 16) as u16 as i16 as i32;
@@ -757,7 +784,7 @@ impl HookCtx {
                 button(true)
             }
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => button(false),
-            _ => return self.grabbed,
+            _ => return self.routes.grabbed,
         };
 
         match self.route(Control::Button(b), down) {
@@ -806,7 +833,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             let c = c.as_mut()?;
             let injected = kb.flags & LLKHF_INJECTED != 0;
             let ours = is_ours_to_process(injected, kb.dwExtraInfo, &c.shared);
-            if !ours && c.grabbed && kb.dwExtraInfo != INJECT_TAG && matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            if !ours && c.routes.grabbed && kb.dwExtraInfo != INJECT_TAG && matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
                 // Another program's synthetic key (key remappers, keyboard
                 // software): it stays on this PC.
                 log::info!("key from another program not forwarded: vk {:#x} scan {:#x}", kb.vkCode, kb.scanCode);
@@ -1131,5 +1158,61 @@ mod drift_tests {
         let mut f = DriftFilter::default();
         assert!(!f.feed((0, 0), u32::MAX - 10, 16, 500));
         assert!(f.feed((20, 0), 5, 16, 500));
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::{Control, Key, MouseButton, Route, Routes};
+
+    const E: Control = Control::Key(Key(0x08));
+    const LEFT: Control = Control::Button(MouseButton::Left);
+
+    #[test]
+    fn key_held_while_the_grab_ends_does_not_stick_locally() {
+        let mut r = Routes::default();
+        r.set_grabbed(true, false);
+        assert_eq!(r.route(E, true), Route::Remote);
+        r.set_grabbed(false, false);
+        // Still held: neither its repeats nor its release reach local apps.
+        assert_eq!(r.route(E, true), Route::Drop);
+        assert_eq!(r.route(E, true), Route::Drop);
+        assert_eq!(r.route(E, false), Route::Drop);
+        // The next press is an ordinary local one.
+        assert_eq!(r.route(E, true), Route::Local);
+        assert_eq!(r.route(E, false), Route::Local);
+    }
+
+    #[test]
+    fn key_held_through_a_regrab_stays_swallowed() {
+        let mut r = Routes::default();
+        r.set_grabbed(true, false);
+        r.route(E, true);
+        r.set_grabbed(false, false);
+        r.set_grabbed(true, false);
+        assert_eq!(r.route(E, true), Route::Drop);
+        assert_eq!(r.route(E, false), Route::Drop);
+        assert_eq!(r.route(E, true), Route::Remote);
+        assert_eq!(r.route(E, false), Route::Remote);
+    }
+
+    #[test]
+    fn key_held_since_before_the_grab_is_released_locally() {
+        let mut r = Routes::default();
+        assert_eq!(r.route(E, true), Route::Local);
+        r.set_grabbed(true, false);
+        assert_eq!(r.route(E, true), Route::Local);
+        assert_eq!(r.route(E, false), Route::Local);
+    }
+
+    #[test]
+    fn carried_button_is_released_where_the_drag_went() {
+        let mut r = Routes::default();
+        r.route(LEFT, true);
+        r.set_grabbed(true, true);
+        assert_eq!(r.route(LEFT, false), Route::Remote);
+        r.route(LEFT, true);
+        r.set_grabbed(false, true);
+        assert_eq!(r.route(LEFT, false), Route::Local);
     }
 }
