@@ -7,6 +7,10 @@
 //! Covering the screen counts on its own because a full-screen game on a
 //! one-screen PC that clips the pointer to its window clips it to the whole
 //! desktop, which looks just like no clip (UZDoom: hidden, not captured).
+//!
+//! The pointer must also be inside that window: elsewhere, another window hid
+//! it. An open NinjaTrader menu has the capture, and the chart next to it
+//! hides the pointer for its crosshair; that isn't a game.
 
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -30,6 +34,8 @@ pub struct Front {
     pub window: Rect,
     pub monitor: Rect,
     pub pointer_hidden: bool,
+    /// Where the pointer is.
+    pub pointer: (i32, i32),
     /// It has the Windows mouse capture.
     pub captured: bool,
     /// It locked the pointer inside its window.
@@ -41,7 +47,16 @@ pub struct Front {
 impl Front {
     /// Holding the mouse, as a game does while you play.
     pub fn holds_mouse(&self) -> bool {
-        !is_shell(&self.class) && self.pointer_hidden && (self.captured || self.locked || self.covers_monitor())
+        !is_shell(&self.class)
+            && self.pointer_hidden
+            && self.pointer_inside()
+            && (self.captured || self.locked || self.covers_monitor())
+    }
+
+    /// The pointer is over the window's area, so it can be the one hiding it.
+    fn pointer_inside(&self) -> bool {
+        let (w, p) = (self.window, self.pointer);
+        p.0 >= w.0 && p.0 < w.2 && p.1 >= w.1 && p.1 < w.3
     }
 
     /// Full screen: the window covers its whole monitor.
@@ -84,6 +99,7 @@ pub fn front() -> Option<Front> {
         let mut cursor: CURSORINFO = std::mem::zeroed();
         cursor.cbSize = size_of::<CURSORINFO>() as u32;
         let pointer_hidden = GetCursorInfo(&mut cursor) != 0 && (cursor.flags & CURSOR_SHOWING == 0 || cursor.hCursor.is_null());
+        let pointer = (cursor.ptScreenPos.x, cursor.ptScreenPos.y);
         // Mouse capture is per thread: ask the window's own thread.
         let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
         let mut gui: GUITHREADINFO = std::mem::zeroed();
@@ -101,7 +117,7 @@ pub fn front() -> Option<Front> {
             clip == (x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN))
         };
         let locked = inside && !whole && *OURS.lock().unwrap() != Some(clip);
-        Some(Front { class: class_name(hwnd), window, monitor: rect(info.rcMonitor), pointer_hidden, captured, locked, clip })
+        Some(Front { class: class_name(hwnd), window, monitor: rect(info.rcMonitor), pointer_hidden, pointer, captured, locked, clip })
     }
 }
 
@@ -190,7 +206,7 @@ mod tests {
 
     fn front(class: &str, window: Rect, pointer_hidden: bool) -> Front {
         let monitor = (0, 0, 3840, 2160);
-        Front { class: class.into(), window, monitor, pointer_hidden, captured: false, locked: false, clip: monitor }
+        Front { class: class.into(), window, monitor, pointer_hidden, pointer: (1920, 1080), captured: false, locked: false, clip: monitor }
     }
 
     #[test]
@@ -198,6 +214,18 @@ mod tests {
         // UZDoom on a one-screen PC (dl-probe): hidden, not captured, its
         // clip the whole desktop.
         assert!(front("MainWindow", (0, 0, 3840, 2160), true).holds_mouse());
+    }
+
+    #[test]
+    fn a_capture_counts_only_with_the_pointer_in_that_window() {
+        // NinjaTrader: a menu of the chart in front has the capture, and the
+        // chart left of it hides the pointer (crosshair).
+        let window = (3130, 860, 3840, 2080);
+        let mut f = Front { captured: true, ..front("HwndWrapper", window, true) };
+        f.pointer = (3129, 900);
+        assert!(!f.holds_mouse(), "over the other chart");
+        f.pointer = (3400, 1200);
+        assert!(f.holds_mouse(), "in the window, like a game");
     }
 
     #[test]
