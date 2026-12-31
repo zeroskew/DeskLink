@@ -162,6 +162,20 @@ impl Screens {
             .map(|(edge, _, _)| (edge, p))
     }
 
+    /// Is `p` on the border of this desktop at `edge`? (In a corner, `touched`
+    /// names only one of the two edges.)
+    pub fn touched_on(&self, edge: Edge, p: (i32, i32)) -> bool {
+        self.monitor_at(p).is_some_and(|r| {
+            let at = match edge {
+                Edge::Left => p.0 == r.x,
+                Edge::Right => p.0 == r.right() - 1,
+                Edge::Top => p.1 == r.y,
+                Edge::Bottom => p.1 == r.bottom() - 1,
+            };
+            at && !self.covered(Self::beyond(r, edge, along(edge, p)))
+        })
+    }
+
     /// Moving from `from` to `to`, does the cursor leave the desktop? The
     /// crossed edge and the last point on this desktop before it.
     pub fn exit(&self, from: (i32, i32), to: (i32, i32)) -> Option<(Edge, (i32, i32))> {

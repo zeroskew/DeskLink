@@ -9,8 +9,8 @@ State of the project as of 2026-10-31, for continuing work on another PC
 A software KVM in Rust, like Input Director or Synergy: one keyboard and
 mouse drive several Windows PCs. The cursor crosses screen edges onto the
 other PC. The clipboard (text, images, files) is shared, and files and
-folders can be dragged between PCs. Windows only for now; Linux and macOS
-are possible later (see "Other platforms").
+folders can be dragged between PCs. Runs on Windows, and on Linux with
+Wayland (Fedora KDE; see "Linux"). macOS is possible later.
 
 The PCs it's used on:
 - **dpolyakov-dt** ("4K"): a 3840x2160 screen at 175%, with a 1920x1200
@@ -72,6 +72,32 @@ The PCs it's used on:
   the core doesn't switch out (`Io::game_holds_mouse`) and the daemon clips
   the cursor to the game window's part of its screen (`ClipCursor`, checked every 250 ms, never
   overriding a program's own smaller clip).
+
+## Linux
+
+`desklink-linux` has the same modules and functions as `desklink-win`; the
+`desklink` crate calls either one as `platform`.
+
+- **Mouse and keyboard out (`capture.rs`):** Wayland shows no program the
+  global mouse. The InputCapture portal takes lines at the screen edges and
+  hands over the input (libei) when the cursor pushes against one.
+  `Core::exits()` gives those lines; the main loop sends them on when
+  peers, settings, screens or control change. The core then decides as on
+  Windows; if it doesn't want the mouse, it goes back after 120 ms. The
+  user's permission (a token, new on every start) is in
+  `~/.local/state/desklink/input-capture`.
+- **Input in (`inject.rs`):** virtual devices through `/dev/uinput`, which
+  the package's udev rule opens to the signed-in user. The mouse is an
+  absolute one, so we always know where we put the cursor.
+- **Positions are logical pixels** (after the desktop's scaling).
+- **Clipboard:** ext-data-control. A program asking for files can't be made
+  to wait, so files up to 100 MB are downloaded to
+  `~/.cache/desklink/incoming` on arrival.
+- **IPC:** Unix sockets in `$XDG_RUNTIME_DIR/desklink`.
+- **No self-update:** the package manager's job.
+- **Package:** `[package.metadata.generate-rpm]` in `crates/desklink/Cargo.toml`,
+  files in `packaging/linux`. Libraries opened at run time are listed as
+  requirements by hand.
 
 ## Builds, releases and self-update
 
@@ -166,11 +192,9 @@ The PCs it's used on:
   step.
 - **Live connection status** (dots) in the Devices tab.
 - **Other platforms:**
-  - Linux X11 has no UIPI-like block.
-  - Wayland needs uinput (the input group or a udev rule) or the
-    remote-desktop portal.
+  - Linux: GNOME (no data-control clipboard), X11, raw mouse motion for
+    games, noticing local mouse use while controlled.
   - macOS needs the Accessibility permission.
-  - The GUI (Slint) already runs on both.
 
 ## Testing
 

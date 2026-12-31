@@ -163,6 +163,8 @@ export global State {
     callback tip-hover(string, length, length, length, length);
     callback tip-leave();
 
+    // Leaves out what only works on Windows.
+    in property <bool> linux;
     // Start with Windows (stored in Windows, not in desklink.cfg).
     in-out property <bool> start-with-windows;
     // Run as administrator (in desklink.cfg); and whether we do now.
@@ -1288,7 +1290,7 @@ component LogPage inherits VerticalLayout {
         list := ListView {
             for l in State.log-lines: Text {
                 text: l.text;
-                font-family: "Consolas";
+                font-family: State.linux ? "Noto Sans Mono" : "Consolas";
                 font-size: 12px;
                 color: l.level == 2 ? Theme.red : l.level == 1 ? Theme.orange : l.level == 3 ? #6b7080 : #c8ccd4;
                 wrap: no-wrap;
@@ -1365,7 +1367,7 @@ component SettingsPage inherits ScrollView {
                 }
                 Card {
                     title: "Files";
-                    subtitle: "Files are transferred only when pasted or dropped, never ahead of time.";
+                    subtitle: State.linux ? "Up to 100 MB are downloaded when you arrive, ready for Ctrl+V. For more, use the paste hotkey." : "Files are transferred only when pasted or dropped, never ahead of time.";
                     Setting {
                         label: "Share files";
                         Toggle {
@@ -1417,7 +1419,7 @@ component SettingsPage inherits ScrollView {
                 }
                 Card {
                     title: "Cursor";
-                    Setting {
+                    if !State.linux: Setting {
                         label: "While not in use";
                         Segmented {
                             items: ["Hide", "Park only", "Leave"];
@@ -1426,7 +1428,7 @@ component SettingsPage inherits ScrollView {
                             selected => { State.changed(); }
                         }
                     }
-                    Setting {
+                    if !State.linux: Setting {
                         label: "Park at";
                         Segmented {
                             items: ["Top-left", "Top-right", "Bottom-left", "Bottom-right", "Center"];
@@ -1436,28 +1438,28 @@ component SettingsPage inherits ScrollView {
                             selected => { State.changed(); }
                         }
                     }
-                    Setting {
+                    if !State.linux: Setting {
                         label: "Hide while directing another PC";
                         Toggle {
                             on <=> State.hide-directing;
                             toggled => { State.changed(); }
                         }
                     }
-                    Setting {
+                    if !State.linux: Setting {
                         label: "Hide after the other PC's user left";
                         Toggle {
                             on <=> State.hide-released;
                             toggled => { State.changed(); }
                         }
                     }
-                    Setting {
+                    if !State.linux: Setting {
                         label: "Show again on mouse move";
                         Toggle {
                             on <=> State.reveal-mouse;
                             toggled => { State.changed(); }
                         }
                     }
-                    Setting {
+                    if !State.linux: Setting {
                         label: "Show again on key press";
                         Toggle {
                             on <=> State.reveal-keyboard;
@@ -1484,7 +1486,7 @@ component SettingsPage inherits ScrollView {
                             accepted => { State.changed(); }
                         }
                     }
-                    Setting {
+                    if !State.linux: Setting {
                         label: "Leave games holding the mouse";
                         help: "Off: while a game holds the mouse (pointer hidden, e.g. Unreal's Game mode), the cursor stays in it: no crossing to another PC or onto your other screens. In its menus (UI mode) the cursor moves freely.";
                         Toggle {
@@ -1511,7 +1513,7 @@ component SettingsPage inherits ScrollView {
                             selected => { State.changed(); }
                         }
                     }
-                    Setting {
+                    if !State.linux: Setting {
                         label: "Run as administrator";
                         help: State.is-elevated ? "Running as administrator now. The other PC's keyboard and mouse work in admin windows; dragging files in from normal programs doesn't." : "Lets the other PC's keyboard and mouse use admin windows (Task Manager, installers). Windows asks when DeskLink starts. Dragging files in from normal programs then stops working.";
                         Toggle {
@@ -1520,7 +1522,7 @@ component SettingsPage inherits ScrollView {
                             toggled(on) => { State.run-as-admin-changed(on); }
                         }
                     }
-                    Setting {
+                    if !State.linux: Setting {
                         label: "Priority";
                         help: State.priority == 0 ? "Same as ordinary programs. The cursor may lag while the PC is busy." : State.priority == 1 ? "Ahead of ordinary programs. DeskLink uses little CPU, so this costs them almost nothing." : "Ahead of nearly everything. Try this if the cursor still lags while the PC is busy (builds, games).";
                         Segmented {
@@ -1531,7 +1533,7 @@ component SettingsPage inherits ScrollView {
                         }
                     }
                     Setting {
-                        label: "Start with Windows";
+                        label: State.linux ? "Start at sign-in" : "Start with Windows";
                         hint: "DeskLink starts in the tray when you sign in.";
                         Toggle {
                             on <=> State.start-with-windows;
@@ -1562,7 +1564,7 @@ component SettingsPage inherits ScrollView {
                         }
                     }
                 }
-                Card {
+                if !State.linux: Card {
                     title: "Updates";
                     Setting {
                         label: "Version " + State.version;
@@ -1614,7 +1616,7 @@ component SettingsPage inherits ScrollView {
                         font-size: 11px;
                     }
                 }
-                Card {
+                if !State.linux: Card {
                     title: "Local use takes over";
                     subtitle: "Moving a controlled PC's own mouse takes it back. Tiny mouse drift is ignored.";
                     Setting {

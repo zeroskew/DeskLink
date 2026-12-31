@@ -5,11 +5,44 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# The Linux package: scripts\Build Linux RPM.ps1, which also sets the version
+# and release to the build's.
+[package.metadata.generate-rpm]
+summary = "Share one keyboard and mouse between computers"
+group = "Applications/System"
+url = "https://github.com/zeroskew/DeskLink"
+assets = [
+    { source = "target/release/desklink", dest = "/usr/bin/desklink", mode = "755" },
+    { source = "../../packaging/linux/io.github.zeroskew.DeskLink.desktop", dest = "/usr/share/applications/io.github.zeroskew.DeskLink.desktop", mode = "644" },
+    { source = "../../packaging/linux/io.github.zeroskew.DeskLink.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.github.zeroskew.DeskLink.png", mode = "644" },
+    { source = "../../packaging/linux/60-desklink.rules", dest = "/usr/lib/udev/rules.d/60-desklink.rules", mode = "644" },
+    { source = "../../packaging/linux/desklink-uinput.conf", dest = "/usr/lib/modules-load.d/desklink.conf", mode = "644" },
+]
+# Lets the signed-in user use /dev/uinput right away, not only after a restart.
+post_install_script = """
+modprobe uinput 2>/dev/null || :
+udevadm control --reload 2>/dev/null || :
+udevadm trigger --action=change --name-match=uinput 2>/dev/null || :
+"""
+
+# Opened while running, so the tools can't find them in the program.
+[package.metadata.generate-rpm.requires]
+"libc.so.6(GLIBC_2.34)(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+fontconfig = "*"
+hicolor-icon-theme = "*"
+
+# Questions and error messages; zenity works too.
+[package.metadata.generate-rpm.recommends]
+kdialog = "*"
+
 [dependencies]
 desklink-proto.workspace = true
 desklink-core = { path = "../desklink-core" }
 desklink-net = { path = "../desklink-net" }
-desklink-win.workspace = true
 desklink-config = { path = "../desklink-config" }
 crossbeam-channel.workspace = true
 log.workspace = true
@@ -20,8 +53,18 @@ serde.workspace = true
 slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "unstable-winit-030"] }
 sha2 = "0.10"
 # Self-update: GitHub's release info, and unpacking the release zip.
-serde_json = "1"
 miniz_oxide = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+desklink-win.workspace = true
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+desklink-linux = { path = "../desklink-linux" }
+# Which desktops the windows support (Windows needs neither).
+slint = { version = "1.18", default-features = false, features = ["backend-winit-wayland", "backend-winit-x11"] }
+# Opens fontconfig while running: there is none to link with when building on Windows.
+fontique = { version = "0.11", default-features = false, features = ["fontconfig-dlopen"] }
 
 [build-dependencies]
 slint-build = "1.18"

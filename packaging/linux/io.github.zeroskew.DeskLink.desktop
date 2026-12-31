@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DeskLink
+GenericName=Keyboard and Mouse Sharing
+Comment=Use one keyboard and mouse on several computers
+Exec=/usr/bin/desklink
+Icon=io.github.zeroskew.DeskLink
+Terminal=false
+Categories=Utility;
+Keywords=kvm;keyboard;mouse;clipboard;share;
+StartupNotify=false

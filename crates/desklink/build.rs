@@ -54,7 +54,9 @@ fn build_relauncher() {
 fn main() {
     slint_build::compile("ui/app.slint").expect("slint compile");
     // The exe icon (Explorer, taskbar, Alt+Tab).
-    embed_resource::compile("desklink.rc", embed_resource::NONE).manifest_optional().expect("desklink.rc");
+    if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
+        embed_resource::compile("desklink.rc", embed_resource::NONE).manifest_optional().expect("desklink.rc");
+    }
     println!("cargo:rerun-if-changed=../desklink-win/assets/app.ico");
     // A new version stamp whenever any crate's sources change.
     println!("cargo:rerun-if-changed=..");
@@ -62,7 +64,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DESKLINK_VERSION");
     println!("cargo:rustc-env=DESKLINK_VERSION={}", build_version());
     println!("cargo:rerun-if-changed=relauncher.rs");
-    build_relauncher();
+    // Linux: the package manager updates DeskLink.
+    if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
+        build_relauncher();
+    }
     // Only the settings window uses these: load them when it opens, not in
     // every DeskLink process.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

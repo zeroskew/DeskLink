@@ -1,0 +1,3 @@
+# Lets the signed-in user create virtual keyboards and mice: DeskLink types and
+# moves the mouse for the other PC with them.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

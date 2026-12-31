@@ -16,6 +16,10 @@
 #![windows_subsystem = "windows"]
 
 use desklink_config as config;
+#[cfg(target_os = "linux")]
+use desklink_linux as platform;
+#[cfg(windows)]
+use desklink_win as platform;
 mod gui;
 mod hotkey;
 mod layout;
@@ -30,12 +34,12 @@ use desklink_core::switch::{Core, Focus, HideReason, Io, Local, PeerId, PeerSlot
 use desklink_net::identity::{self, Identity};
 use desklink_net::{Net, NetConfig, NetEvent, PeerConfig};
 use desklink_proto::{Command, FileOffer, GoodbyeReason, InputEvent, LockKeys, Message, Os};
-use desklink_win::capture::{Capture, CaptureEvent, Hotkey};
-use desklink_win::clipboard::{ClipEvent, ClipboardOptions, ClipboardWorker};
-use desklink_win::session::{SessionEvent, SessionWatcher};
-use desklink_win::tray::{Tray, TrayEvent, TrayState};
-use desklink_win::dragdrop::{self, DragCatcher};
-use desklink_win::{cursor, display, inject, ui};
+use platform::capture::{Capture, CaptureEvent, Hotkey};
+use platform::clipboard::{ClipEvent, ClipboardOptions, ClipboardWorker};
+use platform::session::{SessionEvent, SessionWatcher};
+use platform::tray::{Tray, TrayEvent, TrayState};
+use platform::dragdrop::{self, DragCatcher};
+use platform::{cursor, display, inject, ui};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -46,14 +50,14 @@ const HK_RETURN: u32 = 1;
 const HK_PASTE_FILES: u32 = 2;
 
 fn main() {
-    desklink_win::instance::attach_parent_console();
-    desklink_win::instance::end_startup_cursor();
+    platform::instance::attach_parent_console();
+    platform::instance::end_startup_cursor();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Helper modes that must not touch the config or the log.
     match args.first().map(String::as_str) {
         Some("cursor-guard") => {
             if let Some(pid) = args.get(1).and_then(|p| p.parse().ok()) {
-                desklink_win::instance::wait_for_process(pid);
+                platform::instance::wait_for_process(pid);
                 cursor::repair();
             }
             return;
@@ -63,7 +67,7 @@ fn main() {
             return;
         }
         Some("stop") => {
-            if desklink_win::instance::request_stop(Duration::from_secs(5)) {
+            if platform::instance::request_stop(Duration::from_secs(5)) {
                 println!("DeskLink stopped.");
             } else {
                 println!("DeskLink is not running.");
@@ -76,7 +80,7 @@ fn main() {
     // Started by a copy handing over (e.g. to run as administrator): let it
     // finish exiting first.
     if let Some(pid) = take_opt(&mut args, "--after").and_then(|p| p.parse().ok()) {
-        desklink_win::instance::wait_for_process(pid);
+        platform::instance::wait_for_process(pid);
     }
     let paths = Paths::resolve(take_opt(&mut args, "--config").map(PathBuf::from));
     // `settings --page layout|devices|settings|security|log`: open on that tab.
@@ -93,7 +97,7 @@ fn main() {
         }
         return;
     }
-    if command == Some("settings") || (starting && desklink_win::instance::is_running()) {
+    if command == Some("settings") || (starting && platform::instance::is_running()) {
         // Its own process, without the log: the running DeskLink owns that.
         // Starting DeskLink again just opens the window.
         if let Err(e) = gui::run(&paths, page.as_deref()) {
@@ -116,24 +120,24 @@ fn main() {
     for m in migrated {
         log::info!("{m}");
     }
-    desklink_win::init_dpi_awareness();
+    platform::init_dpi_awareness();
 
     let result = early.and_then(|cfg| match args.first().map(String::as_str) {
         None | Some("run") => {
             // Started from a terminal that kills what it started when it
             // closes: start again outside it (the tray app must outlive it).
-            if args.is_empty() && desklink_win::instance::escape_job() {
+            if args.is_empty() && platform::instance::escape_job() {
                 log::info!("starting again outside this terminal (it would end DeskLink when closed)");
                 return Ok(());
             }
             // Asked to run as administrator: hand over to an elevated copy.
-            if cfg.run_as_admin && !desklink_win::elevation::is_elevated() && relaunch_elevated(&paths) {
+            if cfg.run_as_admin && !platform::elevation::is_elevated() && relaunch_elevated(&paths) {
                 return Ok(());
             }
             // The tray app outlives the terminal it was started from
             // (`desklink run` stays attached, to watch its log there).
             if args.is_empty() {
-                desklink_win::instance::detach_console();
+                platform::instance::detach_console();
             }
             start(&paths, cfg)
         }
@@ -164,7 +168,7 @@ fn relaunch_elevated(paths: &Paths) -> bool {
         "--after".into(),
         std::process::id().to_string(),
     ];
-    match desklink_win::elevation::run_elevated(&exe.display().to_string(), &args, false) {
+    match platform::elevation::run_elevated(&exe.display().to_string(), &args, false) {
         Ok(Some(_)) => {
             log::info!("starting again with administrator rights");
             true
@@ -185,7 +189,7 @@ fn relaunch_elevated(paths: &Paths) -> bool {
 /// the front.
 fn open_window(paths: &Paths, command: &str) {
     let Ok(exe) = std::env::current_exe() else { return };
-    desklink_win::instance::allow_foreground_handoff();
+    platform::instance::allow_foreground_handoff();
     let spawned = std::process::Command::new(exe)
         .arg(command)
         .arg("--config")
@@ -194,8 +198,15 @@ fn open_window(paths: &Paths, command: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-    if let Err(e) = spawned {
-        log::error!("cannot open the {command} window: {e}");
+    match spawned {
+        // Someone has to wait for it, or it stays in the process list.
+        #[cfg(unix)]
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        #[cfg(not(unix))]
+        Ok(_) => {}
+        Err(e) => log::error!("cannot open the {command} window: {e}"),
     }
 }
 
@@ -259,8 +270,8 @@ fn info(paths: &Paths, cfg: Config) -> Result<(), String> {
     Ok(())
 }
 
-/// Bridges the state machine to Windows and the network.
-struct WinIo<'a> {
+/// Bridges the state machine to the platform layer and the network.
+struct PlatformIo<'a> {
     net: &'a Net,
     capture: &'a Capture,
     injector: inject::Injector,
@@ -274,7 +285,7 @@ struct WinIo<'a> {
     commands: Vec<Command>,
     /// Drag and drop (None when file sharing is off).
     catcher: Option<&'a DragCatcher>,
-    fetch: desklink_win::clipboard::Fetch,
+    fetch: platform::clipboard::Fetch,
     peer_names: Vec<String>,
     /// Max file / total bytes for dragged files (0 = unlimited).
     drag_limits: (u64, u64),
@@ -283,7 +294,7 @@ struct WinIo<'a> {
     drag_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
-impl Io for WinIo<'_> {
+impl Io for PlatformIo<'_> {
     fn send(&mut self, peer: PeerId, msg: Message) {
         self.net.send(peer, msg);
     }
@@ -411,11 +422,11 @@ fn start(paths: &Paths, mut cfg: Config) -> Result<(), String> {
     // Every mouse move waits for DeskLink: run ahead of ordinary programs
     // (the main loop handles input; the hook thread raises itself further).
     set_priority(cfg.priority);
-    desklink_win::raise_thread_priority(false);
+    platform::raise_thread_priority(false);
     let tray = Tray::start()?;
     // The settings window shows the log through this pipe.
     // On a client, the settings window shows the master's layout through this.
-    desklink_win::pipe::serve("layout", |mut out| {
+    platform::pipe::serve("layout", |mut out| {
         use std::io::Write;
         let (current, new) = pushed::follow();
         let mut send = |line: &str| writeln!(out, "{line}").and_then(|_| out.flush()).is_ok();
@@ -427,7 +438,7 @@ fn start(paths: &Paths, mut cfg: Config) -> Result<(), String> {
             }
         }
     })?;
-    desklink_win::pipe::serve("log", |mut out| {
+    platform::pipe::serve("log", |mut out| {
         use std::io::Write;
         let (backlog, new) = logging::follow();
         // Stops when the window closes (the write fails).
@@ -450,8 +461,9 @@ fn start(paths: &Paths, mut cfg: Config) -> Result<(), String> {
     cursor::repair();
     // If this process dies without restoring the cursor (killed, crashed), a
     // small watchdog process restores it.
+    #[cfg(windows)]
     spawn_cursor_guard();
-    let stop_requests = desklink_win::instance::listen_for_stop().unwrap_or_else(|e| {
+    let stop_requests = platform::instance::listen_for_stop().unwrap_or_else(|e| {
         log::warn!("`desklink stop` unavailable: {e}");
         crossbeam_channel::never()
     });
@@ -461,7 +473,7 @@ fn start(paths: &Paths, mut cfg: Config) -> Result<(), String> {
     let default_hook = std::panic::take_hook();
     let crash_dir = paths.dir.clone();
     let _ = CRASH_DIR.set(paths.dir.clone());
-    desklink_win::on_hard_crash(|what| {
+    platform::on_hard_crash(|what| {
         cursor::show();
         if let Some(dir) = CRASH_DIR.get() {
             logging::crash_report(dir, &format!("crashed: {what}"));
@@ -480,7 +492,7 @@ fn start(paths: &Paths, mut cfg: Config) -> Result<(), String> {
             Stop::Handover => return Ok(()),
             Stop::Exit => {
                 // The settings window goes with us.
-                desklink_win::instance::close_settings();
+                platform::instance::close_settings();
                 // A custom config goes to the restarted copy too.
                 let custom = (Paths::resolve(None).config != paths.config).then_some(paths.config.as_path());
                 update::apply_on_exit(custom);
@@ -544,7 +556,7 @@ fn run(
     net_cfg.port = cfg.port;
     net_cfg.role = proto_role(cfg.role);
     // Input goes out on these threads: busy PCs mustn't delay it.
-    net_cfg.on_thread_start = Some(|| desklink_win::raise_thread_priority(false));
+    net_cfg.on_thread_start = Some(|| platform::raise_thread_priority(false));
     if cfg.security.enabled {
         net_cfg.access = access(&cfg.security);
     }
@@ -557,7 +569,7 @@ fn run(
         .ok();
     let session = SessionWatcher::start()?;
     // Downloads offered files from peers (paste and drag-and-drop).
-    let fetch: desklink_win::clipboard::Fetch = {
+    let fetch: platform::clipboard::Fetch = {
         let fc = net.file_client();
         std::sync::Arc::new(move |peer, offer, index, offset| {
             fc.open(peer, offer, index, offset).map(|r| Box::new(r) as Box<dyn std::io::Read>)
@@ -614,7 +626,7 @@ fn run(
             .collect(),
     );
     let mb = |m: u64| m.saturating_mul(1 << 20);
-    let mut io = WinIo {
+    let mut io = PlatformIo {
         net: &net,
         capture: &capture,
         injector: inject::Injector::new(),
@@ -641,7 +653,7 @@ fn run(
     core.set_fullscreen_guard(!cfg.cursor.switch_in_fullscreen);
     // A full-screen program keeps the cursor on its screen (checked a few
     // times a second; released when it goes, and when DeskLink stops).
-    let mut confine = desklink_win::fullscreen::Confine::default();
+    let mut confine = platform::fullscreen::Confine::default();
     let mut confine_checked = Instant::now();
     let mut game_held = false;
     // While controlled: since when input goes to a screen that refuses it
@@ -664,9 +676,23 @@ fn run(
     let mut settings_checked = Instant::now();
     // Which peers are connected, for the tray icon.
     let mut connected = vec![false; cfg.peers.len()];
+    // Counts changes of this PC's screens.
+    let mut screens_changed = 0u32;
     show_status(&tray, enabled, &connected, &cfg);
+    #[cfg(target_os = "linux")]
+    let (mut exits, mut exits_for) = (Exits::default(), None);
 
     loop {
+        // Everything that decides where the edges lead: who is connected, who
+        // controls whom, the saved settings and the screens.
+        #[cfg(target_os = "linux")]
+        {
+            let state = (connected.clone(), core.is_controlled(), settings_stamp, screens_changed);
+            if exits_for.as_ref() != Some(&state) {
+                exits.update(&core, &capture);
+                exits_for = Some(state);
+            }
+        }
         select! {
             recv(capture.events()) -> ev => {
                 let mut ev = ev;
@@ -850,6 +876,7 @@ fn run(
                     log::info!("display layout changed: {} monitors", monitors.len());
                     core.set_monitors(&monitors);
                     net.set_monitors(monitors);
+                    screens_changed = screens_changed.wrapping_add(1);
                     // Peers learn the new layout on reconnect.
                     net.disconnect_all(GoodbyeReason::Disabled);
                 }
@@ -940,7 +967,7 @@ fn run(
                     // Not while this PC drives another one (its cursor is
                     // parked, maybe on another screen).
                     let here = enabled && !cfg.cursor.switch_in_fullscreen && matches!(core.focus(), Focus::Local);
-                    let screen = here.then(desklink_win::fullscreen::screen).flatten();
+                    let screen = here.then(platform::fullscreen::screen).flatten();
                     if screen.is_some() != game_held {
                         game_held = screen.is_some();
                         log::info!("{}", if game_held { "a game holds the mouse: the cursor stays in it" } else { "the game let go of the mouse: cursor free again" });
@@ -950,7 +977,7 @@ fn run(
                 // While controlled, every tick: a screensaver should go the
                 // moment the cursor arrives.
                 if core.is_controlled() {
-                    use desklink_win::desktop;
+                    use platform::desktop;
                     // Our input doesn't end it, so close it.
                     if desktop::screensaver_running() && saver_closed.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                         let what = desktop::close_screensaver();
@@ -982,7 +1009,7 @@ fn run(
                         if let Ok(new) = &loaded
                             && new.run_as_admin != cfg.run_as_admin
                         {
-                            if new.run_as_admin && !desklink_win::elevation::is_elevated() {
+                            if new.run_as_admin && !platform::elevation::is_elevated() {
                                 // Hand over to a copy with administrator rights.
                                 if relaunch_elevated(paths) {
                                     core.shutdown(&mut io);
@@ -990,7 +1017,7 @@ fn run(
                                     net.shutdown(GoodbyeReason::Exit, Duration::from_millis(300));
                                     return Ok(Stop::Handover);
                                 }
-                            } else if !new.run_as_admin && desklink_win::elevation::is_elevated() {
+                            } else if !new.run_as_admin && platform::elevation::is_elevated() {
                                 log::info!("DeskLink keeps administrator rights until it is started again");
                             }
                             cfg.run_as_admin = new.run_as_admin;
@@ -1128,15 +1155,15 @@ fn corner_guard(cfg: &Config) -> Option<i32> {
     (!cfg.cursor.switch_at_corners).then_some(cfg.cursor.corner_size as i32)
 }
 fn set_priority(p: config::Priority) {
-    use desklink_win::ProcessPriority as P;
-    desklink_win::set_process_priority(match p {
+    use platform::ProcessPriority as P;
+    platform::set_process_priority(match p {
         config::Priority::Normal => P::Normal,
         config::Priority::AboveNormal => P::AboveNormal,
         config::Priority::High => P::High,
     });
 }
 
-fn apply_live(cfg: &Config, core: &mut Core, io: &mut WinIo<'_>, capture: &Capture) {
+fn apply_live(cfg: &Config, core: &mut Core, io: &mut PlatformIo<'_>, capture: &Capture) {
     for (i, p) in cfg.peers.iter().enumerate() {
         core.set_edge(i, p.side.into());
         core.set_offset(i, p.position.map(|[x, y]| (x, y)));
@@ -1192,8 +1219,28 @@ fn describe(items: &[desklink_proto::ClipItem]) -> String {
         .join(", ")
 }
 
+/// Wayland: tell the desktop at which screen edges we want the mouse. Only
+/// when that changed; finding out walks all the edges.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Exits {
+    sent: Option<Vec<platform::capture::Exit>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Exits {
+    fn update(&mut self, core: &Core, capture: &Capture) {
+        let now = core.exits();
+        if self.sent.as_ref() != Some(&now) {
+            capture.set_exits(now.clone());
+            self.sent = Some(now);
+        }
+    }
+}
+
 /// Start `desklink cursor-guard <our pid>`: it waits for this process to end
 /// and then restores the cursor scheme (harmless if it was never hidden).
+#[cfg(windows)]
 fn spawn_cursor_guard() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1236,7 +1283,7 @@ mod tests {
     #[test]
     fn config_defaults_match_their_owners() {
         assert_eq!(desklink_config::DEFAULT_PORT, desklink_net::DEFAULT_PORT);
-        assert_eq!(desklink_config::DEFAULT_DRIFT_MIN_PX, desklink_win::capture::DEFAULT_DRIFT_MIN_PX);
-        assert_eq!(desklink_config::DEFAULT_DRIFT_WINDOW_MS, desklink_win::capture::DEFAULT_DRIFT_WINDOW_MS);
+        assert_eq!(desklink_config::DEFAULT_DRIFT_MIN_PX, platform::capture::DEFAULT_DRIFT_MIN_PX);
+        assert_eq!(desklink_config::DEFAULT_DRIFT_WINDOW_MS, platform::capture::DEFAULT_DRIFT_WINDOW_MS);
     }
 }

@@ -411,8 +411,19 @@ fn default_true() -> bool {
     true
 }
 
+#[cfg(windows)]
 fn default_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "desklink".into()).to_lowercase()
+}
+
+/// The host name, without a domain.
+#[cfg(not(windows))]
+fn default_name() -> String {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    match host.trim().split('.').next() {
+        None | Some("" | "localhost") => "desklink".into(),
+        Some(name) => name.to_lowercase(),
+    }
 }
 fn default_port() -> u16 {
     DEFAULT_PORT
@@ -550,7 +561,8 @@ pub struct Paths {
 
 impl Paths {
     /// Next to the executable (portable), unless that folder isn't writable
-    /// (e.g. Program Files), then `%APPDATA%\DeskLink`. `--config` picks the
+    /// (e.g. Program Files), then `%APPDATA%\DeskLink`; on Linux
+    /// `~/.config/desklink`. `--config` picks the
     /// config file explicitly and keeps the other files beside it.
     pub fn resolve(config_override: Option<PathBuf>) -> Paths {
         let (dir, config) = match config_override {
@@ -559,7 +571,7 @@ impl Paths {
                 (dir.unwrap_or_else(|| PathBuf::from(".")), c)
             }
             None => {
-                let dir = exe_dir().filter(|d| writable(d)).unwrap_or_else(appdata_dir);
+                let dir = default_dir();
                 let config = dir.join(CONFIG_FILE);
                 (dir, config)
             }
@@ -595,10 +607,33 @@ impl Paths {
     }
 }
 
+#[cfg(not(windows))]
+fn default_dir() -> PathBuf {
+    let dir = appdata_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+#[cfg(windows)]
+fn default_dir() -> PathBuf {
+    exe_dir().filter(|d| writable(d)).unwrap_or_else(appdata_dir)
+}
+
+#[cfg(windows)]
 fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
+#[cfg(not(windows))]
+fn appdata_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("desklink")
+}
+
+#[cfg(windows)]
 fn appdata_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -606,6 +641,7 @@ fn appdata_dir() -> PathBuf {
         .join("DeskLink")
 }
 
+#[cfg(windows)]
 fn writable(dir: &Path) -> bool {
     let probe = dir.join(".desklink-write-test");
     let ok = std::fs::write(&probe, b"").is_ok();

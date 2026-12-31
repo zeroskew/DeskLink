@@ -7,7 +7,7 @@ use desklink_core::files::{self, FileSource};
 
 use desklink_net::{FileClient, PeerId};
 use desklink_proto::FileOffer;
-use desklink_win::{transfer, ui};
+use crate::platform::{transfer, ui};
 use std::io::Read;
 use std::path::PathBuf;
 

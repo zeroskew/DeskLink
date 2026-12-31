@@ -1,6 +1,6 @@
 # DeskLink
 
-One keyboard and mouse for several Windows PCs, like Input Director or Synergy. The cursor crosses
+One keyboard and mouse for several Windows and Linux PCs, like Input Director or Synergy. The cursor crosses
 a screen edge onto the next PC; the clipboard (text, images, files) is shared, and files and
 folders can be dragged from one PC to another. Written in Rust.
 
@@ -21,6 +21,28 @@ no installer. All releases are on the [Releases page](https://github.com/zeroske
 DeskLink updates itself: it checks GitHub a minute after it starts and then twice a day, downloads
 a new release in the background and installs it when you pick **Restart to update** (tray menu, or
 Settings > Updates) or exit DeskLink from the tray. Each PC updates its own copy.
+
+### Linux
+
+`desklink-<version>.x86_64.rpm` is for Fedora (made for KDE Plasma on Wayland; build it yourself, see
+[Building](#building)):
+
+    sudo dnf install ./desklink-*.x86_64.rpm
+
+Start **DeskLink** from the app menu; **Settings > General > Start at sign-in** starts it by itself.
+When the first other PC connects, the desktop asks whether DeskLink may take over the pointer and
+keyboard: tick "without asking next time" and allow it, or this PC's mouse can't leave its screens.
+Settings and identity are in `~/.config/desklink`. A newer package is the update.
+
+Different from Windows:
+
+- No drag and drop between PCs. Copied files up to 100 MB are downloaded when you arrive and
+  paste with Ctrl+V; for more, use the paste hotkey.
+- While another PC controls this one, touching this one's mouse doesn't take it back. Use the
+  return hotkey on the other PC.
+- The hotkeys work while you are on another PC, or from its keyboard.
+- Games that read raw mouse motion don't get it from another PC.
+- The clipboard needs a desktop with `ext-data-control` (KDE Plasma, not GNOME).
 
 ## Using it
 
@@ -67,6 +89,8 @@ Studio 2022 or its Build Tools with **Desktop development with C++** (with a Win
 | `dist.cmd` | `build.cmd build --release` |
 | `build_publish_exe.cmd [-y]` | release build, `desklink.zip`, GitHub release tagged `v<build version>` (needs `gh`, logged in) |
 | `backup.cmd [folder]` | zips the sources and scripts into `backups\` (or the folder) |
+| `scripts\Build Linux RPM.ps1` | cross-compiles the Linux version on Windows and packs it as `dist\desklink-<version>.x86_64.rpm`. Needs Python too; puts its other tools into `.tools\` the first time |
+| `scripts\Build and Deploy to Fedora VM.ps1` | the same, then installs and starts it in the VMware Fedora VM named at its top |
 | `tools\screenshots.ps1` | retakes the screenshots above: opens the settings window on each tab with made-up PCs (`tools\screenshot-demo.cfg`) and captures it, without input |
 
     build.cmd build --release          all binaries; dist\ updated
@@ -88,6 +112,7 @@ folder don't check for updates by themselves.
 | `desklink-net` | QUIC (quinn) links with pinned self-signed identities, access rules, discovery |
 | `desklink-config` | `desklink.cfg` (TOML next to the exe, written with comments) |
 | `desklink-win` | Windows layer: input hooks, injection, cursor, clipboard, drag and drop, tray, pipes, HTTP |
+| `desklink-linux` | Linux layer with the same modules: input capture portal + libei, uinput, Wayland clipboard, tray |
 | `desklink` | The exe: tray daemon, settings window (Slint), self-update |
 | `dl-probe` | Diagnostics: displays, captured events, loopback, clipboard and file self-tests |
 

@@ -387,7 +387,7 @@ fn follow_update(app: slint::Weak<App>) {
     let _ = std::thread::Builder::new().name("dl-update-ui".into()).spawn(move || {
         let mut said_not_running = false;
         loop {
-            let Ok(pipe) = desklink_win::pipe::connect("update") else {
+            let Ok(pipe) = crate::platform::pipe::connect("update") else {
                 if !said_not_running {
                     deliver(Status::NotRunning);
                     said_not_running = true;
@@ -476,7 +476,7 @@ const TITLE: &str = "DeskLink";
 
 /// `page`: the tab to open on (layout, devices, settings, security, log).
 pub fn run(paths: &Paths, page: Option<&str>) -> Result<(), String> {
-    let Some(_one_window) = desklink_win::instance::settings_lock(TITLE) else {
+    let Some(_one_window) = crate::platform::instance::settings_lock(TITLE) else {
         return Ok(()); // already open: brought to the front
     };
     let page = match page {
@@ -549,7 +549,7 @@ fn follow_log(app: slint::Weak<App>) {
     let _ = std::thread::Builder::new().name("dl-log".into()).spawn(move || {
         let mut said_not_running = false;
         loop {
-            let Ok(pipe) = desklink_win::pipe::connect("log") else {
+            let Ok(pipe) = crate::platform::pipe::connect("log") else {
                 if !said_not_running {
                     deliver(LogNews::NotRunning);
                     said_not_running = true;
@@ -584,7 +584,11 @@ fn select_backend() -> Result<(), slint::PlatformError> {
         .backend_name("winit".into())
         .renderer_name("femtovg".into())
         .with_winit_window_attributes_hook(|a| a.with_theme(Some(slint::winit_030::winit::window::Theme::Dark)))
-        .select()
+        .select()?;
+    // The name of the desktop file: the window's icon in the task bar.
+    #[cfg(target_os = "linux")]
+    slint::set_xdg_app_id(crate::platform::APP_ID)?;
+    Ok(())
 }
 
 /// The update window's text for a status: kind (see `UpdateWindow`),
@@ -630,7 +634,7 @@ fn show_update_view(w: &UpdateWindow, status: &crate::update::Status) {
 pub fn run_update() -> Result<(), String> {
     use crate::update::Status;
     const TITLE: &str = "DeskLink updates";
-    let Some(_one_window) = desklink_win::instance::update_window_lock(TITLE) else {
+    let Some(_one_window) = crate::platform::instance::update_window_lock(TITLE) else {
         return Ok(()); // already open: brought to the front
     };
     let err = |e: slint::PlatformError| format!("update window: {e}");
@@ -652,7 +656,7 @@ pub fn run_update() -> Result<(), String> {
         // DeskLink may be starting: give it a moment before saying it isn't running.
         let mut pipe = None;
         for _ in 0..10 {
-            if let Ok(p) = desklink_win::pipe::connect("update") {
+            if let Ok(p) = crate::platform::pipe::connect("update") {
                 pipe = Some(p);
                 break;
             }
@@ -671,7 +675,7 @@ pub fn run_update() -> Result<(), String> {
                 // Opening the window means "check now", unless a check runs
                 // or an update is already waiting.
                 if !matches!(status, Status::Checking | Status::Downloading { .. } | Status::Ready(_)) {
-                    desklink_win::instance::request_update_check();
+                    crate::platform::instance::request_update_check();
                     deliver(Status::Checking);
                     continue;
                 }
@@ -687,14 +691,14 @@ pub fn run_update() -> Result<(), String> {
     let weak = w.as_weak();
     w.on_check_again(move || {
         let Some(w) = weak.upgrade() else { return };
-        if desklink_win::instance::request_update_check() {
+        if crate::platform::instance::request_update_check() {
             show_update_view(&w, &Status::Checking);
         } else {
             show_update_view(&w, &Status::NotRunning);
         }
     });
     w.on_restart(move || {
-        desklink_win::instance::request_update_apply();
+        crate::platform::instance::request_update_apply();
         let _ = slint::quit_event_loop();
     });
     w.on_dismiss(move || {
@@ -703,7 +707,7 @@ pub fn run_update() -> Result<(), String> {
     w.show().map_err(err)?;
     // Centred on the screen with DeskLink's tray icon.
     let size = w.window().size().to_logical(w.window().scale_factor());
-    if let Some((x, y)) = desklink_win::display::centred_on_tray_screen(size.width, size.height, 32.0) {
+    if let Some((x, y)) = crate::platform::display::centred_on_tray_screen(size.width, size.height, 32.0) {
         w.window().set_position(slint::PhysicalPosition::new(x, y));
     }
     slint::run_event_loop().map_err(err)?;
@@ -727,6 +731,7 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
     if !state.get_status_error() {
         state.set_status(format!("Settings of {}", cfg.name).into());
     }
+    state.set_linux(cfg!(target_os = "linux"));
     show_settings(&state, &cfg, &paths);
     show_devices(&state, &cfg, &paths);
     state.set_version(crate::update::VERSION.into());
@@ -736,14 +741,14 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
         let weak = app.as_weak();
         state.on_update_check(move || {
             let Some(app) = weak.upgrade() else { return };
-            if !desklink_win::instance::request_update_check() {
+            if !crate::platform::instance::request_update_check() {
                 show_update(&app.global::<State>(), &crate::update::Status::NotRunning);
             }
         });
         let weak = app.as_weak();
         state.on_update_apply(move || {
             let Some(app) = weak.upgrade() else { return };
-            if !desklink_win::instance::request_update_apply() {
+            if !crate::platform::instance::request_update_apply() {
                 status(&app.global::<State>(), "DeskLink isn't running, so it can't install the update.", true);
             }
         });
@@ -753,7 +758,7 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
     state.set_monitors(ModelRc::from(monitors.clone()));
     let slots = Rc::new(VecModel::<Slot>::default());
     state.set_slots(ModelRc::from(slots.clone()));
-    let local = desklink_win::display::monitors();
+    let local = crate::platform::display::monitors();
     let gui = Rc::new(RefCell::new(Gui {
         paths,
         desk: Desk::new(&local, Vec::new()),
@@ -800,16 +805,16 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
     });
 
     // Start with Windows lives in the registry, not in desklink.cfg.
-    state.set_start_with_windows(desklink_win::autostart::is_enabled());
+    state.set_start_with_windows(crate::platform::autostart::is_enabled());
     let weak = app.as_weak();
     state.on_start_with_windows_changed(move |on| {
         let Some(app) = weak.upgrade() else { return };
         let s = app.global::<State>();
-        match desklink_win::autostart::set(on, s.get_run_as_admin()) {
-            Ok(()) if on => status(&s, "DeskLink will start when you sign in to Windows.", false),
-            Ok(()) => status(&s, "DeskLink won't start with Windows.", false),
+        match crate::platform::autostart::set(on, s.get_run_as_admin()) {
+            Ok(()) if on => status(&s, "DeskLink will start when you sign in.", false),
+            Ok(()) => status(&s, "DeskLink won't start by itself.", false),
             Err(e) => {
-                s.set_start_with_windows(desklink_win::autostart::is_enabled());
+                s.set_start_with_windows(crate::platform::autostart::is_enabled());
                 status(&s, &e, true);
             }
         }
@@ -822,13 +827,13 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
         let Some(app) = weak.upgrade() else { return };
         let s = app.global::<State>();
         s.invoke_changed();
-        if desklink_win::autostart::is_enabled()
-            && let Err(e) = desklink_win::autostart::set(true, on)
+        if crate::platform::autostart::is_enabled()
+            && let Err(e) = crate::platform::autostart::set(true, on)
         {
             status(&s, &format!("Start with Windows not updated: {e}"), true);
             return;
         }
-        if on && !desklink_win::elevation::is_elevated() {
+        if on && !crate::platform::elevation::is_elevated() {
             status(&s, "DeskLink restarts with administrator rights (Windows asks for permission).", false);
         } else if !on {
             status(&s, "DeskLink runs without administrator rights from its next start.", false);
@@ -1116,7 +1121,7 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
         let s = app.global::<State>();
         let lines = s.get_log_lines();
         let text = lines.iter().map(|l| l.text.to_string()).collect::<Vec<_>>().join("\r\n");
-        if desklink_win::ui::copy_text(&text) {
+        if crate::platform::ui::copy_text(&text) {
             status(&s, &format!("Copied {} log lines.", lines.row_count()), false);
         } else {
             status(&s, "Couldn't copy: the clipboard is busy.", true);
@@ -1131,7 +1136,7 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
         let _ = std::thread::Builder::new().name("dl-layout".into()).spawn(move || {
             use std::io::{BufRead, BufReader};
             loop {
-                if let Ok(pipe) = desklink_win::pipe::connect("layout") {
+                if let Ok(pipe) = crate::platform::pipe::connect("layout") {
                     for line in BufReader::new(pipe).lines() {
                         let Ok(line) = line else { break };
                         let weak = weak.clone();
@@ -1155,7 +1160,7 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
         });
     }
     // DeskLink exited (tray Exit, `desklink stop`, shutdown): close with it.
-    match desklink_win::instance::listen_for_close_settings() {
+    match crate::platform::instance::listen_for_close_settings() {
         Ok(close) => {
             let _ = std::thread::Builder::new().name("dl-close".into()).spawn(move || {
                 if close.recv().is_ok() {
@@ -1266,5 +1271,5 @@ fn show(paths: Paths, page: i32) -> Result<(), slint::PlatformError> {
 
 /// Show whether this window (started by DeskLink) runs elevated.
 fn show_elevation(s: &State) {
-    s.set_is_elevated(desklink_win::elevation::is_elevated());
+    s.set_is_elevated(crate::platform::elevation::is_elevated());
 }

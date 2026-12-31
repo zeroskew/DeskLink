@@ -11,3 +11,5 @@ desklink.cert
 desklink.cfg
 desklink.log*
 .claude/settings.local.json
+/.tools
+!packaging/**/*.png

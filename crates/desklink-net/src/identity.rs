@@ -37,7 +37,7 @@ impl Identity {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         std::fs::write(cert_path, id.cert.as_ref()).map_err(|e| e.to_string())?;
-        std::fs::write(key_path, &id.key).map_err(|e| e.to_string())?;
+        write_private(key_path, &id.key).map_err(|e| e.to_string())?;
         Ok(id)
     }
 
@@ -48,6 +48,20 @@ impl Identity {
     pub fn fingerprint(&self) -> String {
         fingerprint(&self.cert)
     }
+}
+
+/// Write a file only this user can read.
+#[cfg(unix)]
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?.write_all(data)
+}
+
+/// Windows: the folder's permissions apply.
+#[cfg(not(unix))]
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
 }
 
 pub fn fingerprint(cert: &CertificateDer<'_>) -> String {

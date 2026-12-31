@@ -1,0 +1,27 @@
+[package]
+name = "desklink-linux"
+description = "DeskLink Linux platform layer (Wayland): input capture, injection, clipboard, tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# No library here needs a Linux system to build: scripts\Build Linux RPM.ps1
+# cross-compiles on Windows.
+[target.'cfg(target_os = "linux")'.dependencies]
+desklink-proto.workspace = true
+desklink-core = { path = "../desklink-core" }
+crossbeam-channel.workspace = true
+log.workspace = true
+libc = "0.2"
+png = "0.18"
+signal-hook = "0.4"
+futures-channel = "0.3"
+futures-util = "0.3"
+async-io = "2"
+# Capturing the mouse at a screen edge: the InputCapture portal and libei.
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "input_capture"] }
+reis = "0.7"
+zbus = "6"
+ksni = { version = "0.4", default-features = false, features = ["zruntime", "blocking"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }

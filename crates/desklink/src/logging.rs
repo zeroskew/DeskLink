@@ -111,7 +111,7 @@ impl Write for Sink {
 pub fn init(settings: &LogSettings, verbose: bool, dir: &Path) -> Result<Option<PathBuf>, String> {
     let level = if verbose { "debug" } else { settings.level.as_str() };
     // Our crates at `level`; chatty dependencies stay at info.
-    let filter = format!("{level},quinn=info,quinn_proto=info,rustls=info");
+    let filter = format!("{level},quinn=info,quinn_proto=info,rustls=info,tracing=warn");
     let mut b = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter));
     b.format_timestamp_millis();
 

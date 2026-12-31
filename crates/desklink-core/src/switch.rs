@@ -284,6 +284,42 @@ impl Core {
         self.screens = Screens::new(monitors);
     }
 
+    /// The parts of our screens' outer edges (first and last pixel) that lead
+    /// to a connected peer right now, for platforms that only tell us about
+    /// the mouse there (Wayland). None while a peer controls us.
+    pub fn exits(&self) -> Vec<(Edge, (i32, i32), (i32, i32))> {
+        let mut out: Vec<(Edge, (i32, i32), (i32, i32))> = Vec::new();
+        if self.controller.is_some() || !self.can_direct {
+            return out;
+        }
+        let leads_out = |edge, at| {
+            self.screens.touched_on(edge, at)
+                && !self.corner_guard.is_some_and(|n| self.screens.near_corner(edge, at, n))
+                && matches!(self.route(None, at, edge), Some(Target::Peer(..)))
+        };
+        for r in &self.screens.rects {
+            for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+                let line: Vec<(i32, i32)> = match edge {
+                    Edge::Left => (r.y..r.bottom()).map(|y| (r.x, y)).collect(),
+                    Edge::Right => (r.y..r.bottom()).map(|y| (r.right() - 1, y)).collect(),
+                    Edge::Top => (r.x..r.right()).map(|x| (x, r.y)).collect(),
+                    Edge::Bottom => (r.x..r.right()).map(|x| (x, r.bottom() - 1)).collect(),
+                };
+                let mut open = false;
+                for p in line {
+                    let leads = leads_out(edge, p);
+                    match out.last_mut() {
+                        Some(last) if open && leads => last.2 = p,
+                        _ if leads => out.push((edge, p, p)),
+                        _ => {}
+                    }
+                    open = leads;
+                }
+            }
+        }
+        out
+    }
+
     // -- events -------------------------------------------------------------
 
     pub fn on_local(&mut self, io: &mut impl Io, ev: Local, now: Instant) {
@@ -1695,5 +1731,31 @@ mod tests {
         c.on_message(&mut io, 0, mv, t + LEAVE_RETRY);
         let reqs = io.sent.iter().filter(|(_, m)| matches!(m, Message::LeaveRequest { .. })).count();
         assert_eq!(reqs, 2, "retried");
+    }
+
+    #[test]
+    fn exits_are_the_edges_that_lead_to_a_connected_peer() {
+        let mon = |x, y, width, height| Monitor { x, y, width, height, scale_percent: 100, primary: x == 0, name: String::new() };
+        // Two screens side by side; the peer is right of the lower half of the second.
+        let slot = PeerSlot { name: "p".into(), edge: Edge::Right, offset: Some((300, 50)), screens: None, skip: false };
+        let mut c = Core::new(&[mon(0, 0, 100, 100), mon(100, 0, 200, 100)], vec![slot]);
+        assert!(c.exits().is_empty(), "not connected");
+        c.on_connected(0, &[mon(0, 0, 100, 100)]);
+        assert_eq!(c.exits(), [(Edge::Right, (299, 50), (299, 99))]);
+        c.set_corner_guard(Some(10));
+        assert_eq!(c.exits(), [(Edge::Right, (299, 50), (299, 89))]);
+        // Placed by side only: all of that side.
+        c.set_offset(0, None);
+        c.set_corner_guard(None);
+        assert_eq!(c.exits(), [(Edge::Right, (299, 0), (299, 99))]);
+        c.set_edge(0, Edge::Top);
+        assert_eq!(c.exits(), [(Edge::Top, (0, 0), (99, 0)), (Edge::Top, (100, 0), (299, 0))]);
+        // Pushing against any end of them switches.
+        c.set_can_direct(false);
+        assert!(c.exits().is_empty(), "a client's mouse stays");
+        c.set_can_direct(true);
+        let mut io = FakeIo::default();
+        c.on_message(&mut io, 0, Message::Enter { session: 1, x: 5, y: 5 }, Instant::now());
+        assert!(c.exits().is_empty(), "controlled");
     }
 }

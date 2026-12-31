@@ -16,19 +16,26 @@
 
 use crossbeam_channel::{Receiver, Sender};
 use desklink_config::UpdateSettings;
-use desklink_win::http;
-use desklink_win::tray::TrayHandle;
+#[cfg(windows)]
+use crate::platform::http;
+use crate::platform::tray::TrayHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const VERSION: &str = env!("DESKLINK_VERSION");
+#[cfg(windows)]
 const REPO: &str = "zeroskew/DeskLink";
 /// The release asset (build_publish_exe.cmd) and the exe inside it.
+#[cfg(windows)]
 const ASSET: &str = "desklink.zip";
+#[cfg(windows)]
 const EXE: &str = "desklink.exe";
+#[cfg(windows)]
 const RELAUNCHER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/relauncher.exe"));
+#[cfg(not(windows))]
+const RELAUNCHER: &[u8] = &[];
 /// The first automatic check runs this long after DeskLink starts.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 
@@ -130,6 +137,7 @@ pub fn is_dev_build() -> bool {
 }
 
 /// "v2026.11.15-2342" -> 202611152342, for comparing versions.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn version_number(v: &str) -> u64 {
     v.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)
 }
@@ -161,7 +169,7 @@ pub fn start(tray: TrayHandle, settings: &UpdateSettings) -> Receiver<()> {
         }
     });
 
-    if let Err(e) = desklink_win::pipe::serve("update", |mut out| {
+    if let Err(e) = crate::platform::pipe::serve("update", |mut out| {
         use std::io::Write;
         let (tx, rx) = crossbeam_channel::unbounded();
         let current = status().line();
@@ -178,7 +186,7 @@ pub fn start(tray: TrayHandle, settings: &UpdateSettings) -> Receiver<()> {
         log::warn!("update status for the settings window unavailable: {e}");
     }
 
-    match desklink_win::instance::listen_for_update_check() {
+    match crate::platform::instance::listen_for_update_check() {
         Ok(rx) => {
             let _ = std::thread::Builder::new().name("dl-update-req".into()).spawn(move || {
                 for () in rx {
@@ -195,7 +203,7 @@ pub fn start(tray: TrayHandle, settings: &UpdateSettings) -> Receiver<()> {
         loop {
             std::thread::sleep(Duration::from_secs(15));
             let Some(s) = SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).clone() else { continue };
-            if !s.auto_check || is_dev_build() {
+            if !s.auto_check || is_dev_build() || cfg!(not(windows)) {
                 continue;
             }
             let every = Duration::from_secs(s.check_every_hours as u64 * 3600);
@@ -210,7 +218,7 @@ pub fn start(tray: TrayHandle, settings: &UpdateSettings) -> Receiver<()> {
         }
     });
 
-    desklink_win::instance::listen_for_update_apply().unwrap_or_else(|e| {
+    crate::platform::instance::listen_for_update_apply().unwrap_or_else(|e| {
         log::warn!("{e}");
         crossbeam_channel::never()
     })
@@ -276,6 +284,13 @@ pub fn check(tell: bool) {
     });
 }
 
+/// Installed as a package: the package manager replaces it, not we.
+#[cfg(not(windows))]
+fn run_check() -> Result<Status, String> {
+    Err("this DeskLink was installed as a package; install the newer package to update it".into())
+}
+
+#[cfg(windows)]
 fn run_check() -> Result<Status, String> {
     if RELAUNCHER.is_empty() {
         return Err("this build has no relauncher (it couldn't be compiled)".into());
@@ -375,6 +390,7 @@ pub fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1048576.0)
 }
 
+#[cfg(windows)]
 mod zip {
     /// One file out of a zip (stored or deflated), found by name through the
     /// central directory.
@@ -446,6 +462,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn extracts_the_exe_from_a_windows_zip() {
         // Made by the same tar.exe as the release (bsdtar, deflated).
