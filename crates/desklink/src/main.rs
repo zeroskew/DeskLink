@@ -453,7 +453,11 @@ fn start(paths: &Paths, mut cfg: Config) -> Result<(), String> {
     })?;
     if cfg.peers.is_empty() {
         log::warn!("no other PCs yet: add one in the settings window");
-        open_window(paths, "settings");
+        // Not at every sign-in: a client may wait for its master for long.
+        // Who turned that on has seen the window already.
+        if !platform::autostart::is_enabled() {
+            open_window(paths, "settings");
+        }
     }
 
     // A previous run may have died with the cursor hidden; and never leave
